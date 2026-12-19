@@ -33,5 +33,5 @@ android {
 }
 
 dependencies {
-    implementation(group = null, name = "wuwatappo", ext = "aar")
+    implementation(mapOf("name" to "wuwatappo", "ext" to "aar"))
 }
