@@ -182,3 +182,178 @@ Sondeo del registro Wayland de la sesión actual (`WAYLAND_DISPLAY=wayland-0`):
   `cuid`, `playerId`, firmas ni imágenes.
 - Los temporales de auditoría en `~/.cache/wuwa-audit-*` deben borrarse tras
   cerrar la tarea. Antes de cerrar: `gofmt`, `go test ./...` y `go vet ./...`.
+
+## 9. Fase 4A — render real, animación, offsets y resoluciones
+
+Auditoría de solo lectura del bundle `1.0.6` y del catálogo descargado en
+caché local (fuera del repo). Sin GIF/APNG/WebP ni Spine/Lottie/Rive: el pet
+es un compositor de capas PNG estáticas animado por CSS/JS.
+
+### 9.1 Capas del personaje y máquina de acciones
+
+- Resolución de catálogo (`character_skin`, 272 entradas): cada skin tiene
+  `url` más 5 capas `{url, offset_x, offset_y, my_offset_x, my_offset_y}`:
+  `body1`, `body2`, `body3`, `head1`, `head2`. Verificado que las 272 entradas
+  actuales traen las 5 capas con URL. El render del pet usa las capas
+  `body`/`head`, no la `url` combinada.
+- `normalizeCharacterLayerAction(layer, action)`:
+  - `head`: sólo `action == 2` conserva `2`; cualquier otro valor colapsa a `1`.
+  - `body`: `2 → 2`, `3 → 3`, cualquier otro valor → `1`.
+- `getCharacterSkinLayer(meta, layer, action)`: `body → body1|body2|body3`,
+  `head → head1|head2`.
+- `resolveCharacterSkinLayerUrl({assetId, fileKey, layer, action, assetsHost})`:
+  resuelve meta, capa y URL; devuelve `""` si el tipo no es `character_skin`
+  o falta la URL. `canResolveCharacterSkinLayers` exige
+  `asset_type === "character_skin"` y `url` en `body1` y `head1`.
+- Fallback local offline (`__local_role_assets__`): capas
+  `character/<fileKey>_<body|head>_<action>.png`, accesorio
+  `accessory/<fileKey>.png`, emote `emote/<fileKey>.png` (action 1-indexada).
+- Render observado en el componente pet:
+  - `Ae = $({layer:"body", action:I})` (cuerpo); `lt = $({layer:"head",
+    action:M})` (cabeza); `I` y `M` son estados independientes (acción de
+    cuerpo y de cabeza).
+  - Accesorio `Ve = Ue ? resolveAppearanceAssetDisplayUrl(...) : ""`, con
+    fallback `accessory/<file>.png`; **estático** (no recibe `action`).
+  - Emote/burbuja con `emote/<file>.png` fuera del stack del cuerpo.
+- DOM y apilado (CSS): `div.cat-mainbox.cat-stack` (`position:relative`,
+  `width/height: var(--pet-base-size, 200px)`, `z-index:2`) contiene:
+  - `img.cat.cat-stack__face` (cabeza): `position:absolute; left:0; top:0;
+    z-index:2`.
+  - `img.cat.cat-stack__base` (cuerpo): `position:relative; z-index:2`.
+  - `img.cat.cat-stack__layer` (accesorio): `position:absolute; left:0;
+    top:0; z-index:3`, con `transform: translate(...)` inline (`pn`).
+  - Capa de burbujas `local-emotion-bubble-layer` en `z-index:12`.
+- Tamaños CSS: `.cat` y `.cat-stack` usan `--pet-base-size` (200 px por
+  defecto) y el conjunto se multiplica por `--pet-scale`
+  (`--pet-scale` leído en JS con `parseFloat(getComputedStyle(...))`).
+  Burbuja `.local-emotion-bubble__img` 80×80 px con animación
+  `local-emotion-float-up 1s ease-out forwards` (subida de ~102 px y fade);
+  el menú de emociones usa física de resorte.
+- Disparadores y duraciones observados:
+  - Arrastrar/dockear con `Mc(dir)`: `Sc("left")=2`, `Sc("right")=3` para el
+    cuerpo; `setTimeout` a **220 ms** devuelve el cuerpo a acción `1`.
+  - `Xp()` y `Tc()` fuerzan acción `1` (reset).
+  - Salas: `zp`/`Ic`/`Pc` fijan `action`/`faceAction` durante **220 ms**;
+    `dm()` reparte `faceAction:2` y `faceAction:1`.
+  - Parpadeo de cabeza: `la = setInterval(..., 5000)` pone `M=2` y lo vuelve a
+    `1` a los **250 ms**; se limpia al desmontar.
+  - `pet-clap`: llama `incrementLocalClickCount()`, `mr()`, `kt()`.
+  - Pulsaciones de teclado (`Fu`/`Lu`): cuentan click local y llaman
+    `mr()`/`Tc()`.
+  - `Mc`/`Ic`/`Pc` y el resto usan temporizadores con `clearTimeout` para no
+    solapar resets; no hay interpolación de fotogramas: el cambio de PNG es
+    discreto y las transiciones visuales son CSS.
+
+### 9.2 Offsets: `offset_*` vs `my_offset_*`
+
+- `getUserAccessoryOffset(e)` (alias `ff` en el componente pet) lee la
+  **skin del personaje** (`e.character`, `character_skin`) y devuelve
+  `{x: offset_x, y: offset_y}`. `getUserCharacterMyOffset(e)` (alias `sg`) lee
+  la misma skin y devuelve `{x: my_offset_x, y: my_offset_y}`.
+- El `transform` inline de la capa de accesorio (`pn`) usa `ff(S.userInfo)`,
+  es decir, `offset_x/offset_y` de la skin del personaje, no los offsets
+  propios del accesorio.
+- Los campos propios del accesorio (`accessory_offset_x/y`,
+  `accessory_my_offset_x/y`) y los de personaje (`character_offset_x/y`,
+  `character_my_offset_x/y`) se normalizan y aplican en presets/apariencia
+  (`updateUserAppearance` / `normalizePresetList`), no en el transform
+  principal del render.
+- En el catálogo actual de `character_skin`: `offset_*` oscila entre `-6` y
+  `22` (mediana 0); `my_offset_*` entre `-6` y `0` (mediana 0). En
+  `accessory` y `emote` los offsets del catálogo son `0`.
+- Geometría de escritorio en main: `MAIN_PET_CONTENT_PADDING=16`,
+  `MAIN_PET_DOCK_PADDING_LEFT=24`, `MAIN_PET_DOCK_CONTENT_W=200`,
+  `MAIN_PET_DOCK_CONTENT_H=211`, `MAIN_PET_PEAK_HEADROOM=120`,
+  `MAIN_PET_SCALE_ORIGIN_X=124`, `MAIN_PET_SCALE_ORIGIN_Y=331`,
+  `MAIN_PET_DOCK_LAYOUT_W=272`, `PET_SCALE_MIN=50`, `PET_SCALE_MAX=200`,
+  `PET_SCALE_DEFAULT=100`, `RANDOM_EMOTE_PROBABILITY_MAX=50`.
+
+### 9.3 Resoluciones reales y accesorios/atlas/cofres
+
+- PNG de `character_skin` (capa y principal), `accessory` y `emote`:
+  **560×560**. Comprobado en `manifest.json` (muestras `role_1501_1001`,
+  `role_1502_1001`, `accessory_1000`, emotes) y en los 14 PNG cacheados en
+  `~/.cache/wuwa-tappo-any/assets` (sin commitear), todos 560×560 (rango
+  ~4–53 KB; un set de 5 capas + accesorio ocupa típicamente ~150–300 KB).
+- Cofres: `chest-base-{blue,gold,green,purple}` **402×402**; máscara
+  `chest-base-gold-mask` **359×359**; variantes `*2` **512×512**; las
+  animaciones `chest-drop-*`/`reward-btn-press` son CSS.
+- Miniaturas/UI: `preview-main` **228×207**; `atlas-thumb-1..4` **110×97**;
+  logos/iconos de panel y placeholders de emote en `assets/` (tamaños variados).
+- `appearance_asset.json` actual: 272 `character_skin`, 135 `accessory`,
+  522 `emote`; mapas de atlas con las mismas cantidades
+  (`character_skin_atlas`, `accessory_atlas`, `emote_atlas`). Las entradas de
+  atlas llevan `{url, height_light_id, game_role_id, offset_x, offset_y,
+  my_offset_x, my_offset_y}`; `GET /api/common/atlas` aporta 929 metadatos
+  (`asset_code, asset_id, asset_name, asset_type, rarity, region_code,
+  role_id, series_name, star_level`) para listas/miniaturas, y
+  `findAppearanceAtlasByHeightLightId` / `resolvePetAssetIdFromAppearanceId`
+  enlazan apariencia y atlas. El atlas no se usa para animar el pet.
+- Accesorios: 135 PNG estáticos 560×560; sin capas ni acciones; pueden ser
+  universales (`role_id "0"`) o de rol. Se muestran como capa `z-index:3`
+  sobre el cuerpo/cabeza con los offsets de la skin (ver 9.2).
+- Cofres: apertura vía `POST /api/frontend/chests/open` (ver
+  `docs/protocol.md` §9.3); recompensa con `{asset_name, asset_type,
+  asset_id, rarity_type}`; el cliente descuenta `click_consume` y reproduce
+  la animación CSS/PNG local, con cooldown visual por reloj de servidor.
+
+### 9.4 Fuentes `.woff2` empaquetadas (12 archivos, 58 334 176 B)
+
+Las 12 fuentes se extrajeron del `.exe` a caché local fuera del repo
+(`~/.cache/wuwa-audit/assets/assets/`). Son WOFF2 (cabecera `wOF2`, Brotli +
+tablas; algunas con transformación `glyf/loca` de WOFF2 y otras con `CFF `):
+
+| Archivo | Familia / estilo | Sabor WOFF2 | Tamaño | sFnt | Tablas | cp | Cobertura clave |
+|---|---|---|---|---|---|---|---|
+| `975MaruSC-Bold-iviPgHHc.woff2` | 975 圆体 Bold | TrueType (`0x10000`), glyf transform v0 | 6 225 848 B | 15 419 344 B | 17 | 44 815 | latín-1 96, CJK 20 971, hangul 11 172, kana 189; ES sí |
+| `975MaruSC-Medium-CqkJPt5f.woff2` | 975 圆体 Medium | TrueType, glyf transform v0 | 7 279 428 B | 18 033 520 B | 17 | 44 815 | igual que Bold; ES sí |
+| `GenSenRounded-B-BZwrY0nR.woff2` | GenSenRounded TW B | TrueType, glyf transform v0 | 6 480 560 B | 15 487 436 B | 15 | 32 781 | latín-1 96, CJK 20 945, kana 189; ES sí |
+| `GenSenRounded-M-IdyG9UEk.woff2` | GenSenRounded TW M | TrueType, glyf transform v0 | 6 306 744 B | 15 340 120 B | 15 | 32 781 | igual que B; ES sí |
+| `GenSenRoundedJP-B-CrIO1d5e.woff2` | GenSenRounded2 JP B | CFF (`OTTO`) | 7 942 976 B | 15 776 096 B | 15 | 27 077 | latín-1 96, CJK 20 976, kana 189, hangul 2 350; ES sí |
+| `GenSenRoundedJP-M-ChVtG1bu.woff2` | GenSenRounded2 JP M | CFF (`OTTO`) | 7 746 740 B | 15 956 876 B | 15 | 27 077 | igual que B; ES sí |
+| `NanumGothicBold-DhuCROc1.woff2` | NanumGothic Bold | TrueType, glyf transform v0 | 1 827 508 B | 4 288 208 B | 15 | 17 666 | hangul 11 172, CJK 4 620, kana 171, latín-1 78; ES sí |
+| `NanumGothicExtraBold-BLf8lYnQ.woff2` | NanumGothic ExtraBold | TrueType, glyf transform v0 | 1 688 760 B | 4 171 004 B | 15 | 17 666 | igual que Bold; ES sí |
+| `Prompt-Bold-DMiQg2kd.woff2` | Prompt Bold | TrueType, glyf transform v0 | 50 520 B | 173 640 B | 17 | 725 | latín-1 95, tailandés 87; ES sí |
+| `Prompt-Medium-2sUdh2as.woff2` | Prompt Medium | TrueType, glyf transform v0 | 49 380 B | 171 288 B | 17 | 725 | igual que Bold; ES sí |
+| `SourceHanSansCN-Bold-B8C3iFQp.woff2` | Source Han Sans CN Bold | CFF (`OTTO`) | 6 475 624 B | 8 608 160 B | 15 | 30 789 | latín-1 96, CJK 20 945, kana 189; ES sí |
+| `SourceHanSansCN-Medium-nCy0uXL7.woff2` | Source Han Sans CN Medium | CFF (`OTTO`) | 6 260 088 B | 8 390 124 B | 15 | 30 789 | igual que Bold; ES sí |
+
+- Las 12 cubren español (`áéíóúüñÁÉÍÓÚÜÑ¿¡`) y latín básico. `975MaruSC` y
+  `GenSenRounded` cubren CJK + kana; `GenSenRoundedJP` añade hangul básico;
+  `SourceHanSansCN` cubre CJK/kana sin hangul; `NanumGothic` cubre hangul;
+  `Prompt` cubre tailandés + latino.
+- El CSS `index-DgN7tvXV.css` declara 12 `@font-face` con familias
+  `975MaruSC`, `975MaruSC-Bold`, `SourceHanSansCN-Medium/Bold`,
+  `GenSenRounded-M/B`, `GenSenRoundedJP-M/B`, `NanumGothic-ExtraBold/Bold`,
+  `Prompt-Medium/Bold`, y asigna `--font-main`/`--font-bold` por locale
+  (p. ej. `locale-zh` → `975MaruSC`; `locale-tw` → `SourceHanSansCN`).
+- Viabilidad Go puro: `go.mod` ya incluye `github.com/andybalholm/brotli`
+  v1.2.0. El contenedor WOFF2 (cabecera, directorio de tablas, `cmap`/`name`)
+  es parseable sin CGO; las 4 fuentes CFF sólo requieren descomprimir Brotli y
+  reensamblar tablas; las 8 TrueType usan la transformación `glyf/loca` de
+  WOFF2 y requieren reconstruir glifos (más complejo) o usar fallback del
+  sistema. No se usaron fuentes del sistema para esta auditoría. Decidir en
+  Bloque C si se implementa el decodificador WOFF2→TTF en Go puro o se
+  mantiene fallback.
+
+### 9.5 Plan de Bloques B y C (resumen)
+
+- **Bloque B (Go puro)**:
+  - `internal/api` / `internal/core`: `80013` como rechazo silencioso sin
+    perder pendientes; reintento a 30 s sólo si la revisión no cambió; `cr`
+    absoluto y sin lotes; revisión de ACK obsoletos; `applyChestClickConsume`
+    y `spendClickCount` para el total reportado/UI.
+  - `internal/pet` + `mobile/`: render de capas reales `body1..3`/`head1..2`
+    con acciones independientes y disparadores 220/250/5000 ms; compositor de
+    malla unificada pet + accesorio con offsets de skin; toggle de resolución
+    nativa/mitad.
+  - `internal/assetcache`: resolución de capas/atlas presets y emotes bajo
+    demanda con caché en disco; nunca tokens/cookies en el cliente de assets.
+- **Bloque C (Android shell mínimo + Go puro)**:
+  - Pinch en overlay temporal `MATCH_PARENT` (un dedo dentro y otro fuera),
+    minimizar a burbuja y restaurar.
+  - Selector de personajes/accesorios/emotes/cofres y cooldown visual.
+  - Toque global opcional: `ACTION_OUTSIDE` sin root y modo root `evdev`
+    reutilizando `internal/input` (sólo detección de actividad).
+  - Fuente personalizada si es viable: evaluar WOFF2→TTF en Go puro
+    (empezando por CFF o glifos TrueType) o fallback a fuentes del sistema.

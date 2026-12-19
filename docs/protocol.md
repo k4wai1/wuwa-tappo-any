@@ -349,3 +349,163 @@ Pendiente de RE/validación:
 - Verificar `source`, `channelId`/`serverId` válidos para `api/auth/login`.
 - Mantener la extracción NSIS LZMA + Brotli en Go puro y sin binarios en el
   repo; ampliar tests si cambia el formato del instalador.
+
+## 9. Fase 4A — 80013, sync real y contratos verificados
+
+Auditoría de solo lectura del bundle `1.0.6` (sin modificar `android/` ni
+`cmd/desktop` y sin abrir cofres reales). Precisión sobre la sección 5.
+
+### 9.1 Código 80013 (ACK rechazado de `cr`)
+
+- `SILENT_ERROR_CODES = new Set([1, 80013])`; `isSilentErrorCode` /
+  `isSilentApiError` hacen que `80013` **no muestre toast** y no se trate como
+  error fatal. El rango de errores de negocio conocido incluye
+  `[80001, 80021]`, por lo que `80013` es un error de negocio reconocido.
+- El bundle solo documenta el **tratamiento**, no la causa semántica: no hay
+  mensaje i18n local para `80013`. Por el patrón (rechazo del reporte `cr` con
+  reintento diferido de 30 s) se interpreta como *cooldown / límite de
+  frecuencia o reporte no aceptado temporalmente* (**inferido**; confirmar con
+  tráfico real o diccionario remoto).
+- `handleSocketAckCode(e)` convierte el ACK en `ApiBusinessError` y llama a
+  `showApiErrorToast` (silencioso para `80013`); `logSocketAckError` registra
+  `[SOCKET] ack <código> c=<valor>`. En éxito (`c` 0 o 200) no hay toast.
+- Ante `80013`: no se actualiza `total_click_count`, no se limpian los clicks
+  locales pendientes y no se dispara `cat-click-report-success`. Si la
+  revisión del contador no cambió, se reintenta el reporte a los 30 s.
+
+### 9.2 Flujo real de sincronización (`cr`, revisión y reintento)
+
+- `Pe()` incrementa la revisión `P` y cancela el temporizador de reintento.
+  `je(y=false, _=P)` es el único emisor: si la revisión coincide, hay socket
+  conectado y sesión iniciada, calcula `A = await Zd()` y emite
+  `Be("cr", {num: A})` (ACK por callback; **nunca lotes**). Si `y` es `true`
+  arma `Hr(_)`; al volver el ACK comprueba `_===P && isApiSuccess(ack)` y
+  aplica el éxito.
+- `Hr(rev)` programa `setTimeout(..., 3e4)` solo si `rev === P` y hay sesión;
+  al vencer llama `je(true, rev)`.
+- Disparadores: `jt()` (`Pe()` + `je(true, P)`) en cada conexión/reconexión
+  del socket; `Mt()` en logout fija `B = true`, `Pe()` y hace `je(true, P)`
+  con `Promise.race` de 5 s; también hay `Pe()` en teardown y cambios de sala.
+  Cualquier ACK o temporizador con revisión vieja se ignora.
+- `Zd()` = `resolveClickReportGrossTotal()`:
+  - Sin login: `localClickCount`.
+  - Con login: `clamp(serverTotal + max(localClickCount, loadKeyPressClickCount()))`.
+    En login, `restoreCumulativeClickAfterLogin` / `resolveFinalGrossAfterLogin`
+    usan el acumulado persistido `{count, cuid, environment}`: mismo `cuid` →
+    `max(total_click_count, acumulado, total_click_count + local)`; otro `cuid`
+    → `max(total_click_count, local)`.
+- `applyClickReportSuccess(e)` (ACK 0/200 de `cr`): fija
+  `userInfo.total_click_count = e`, `localClickCount = 0`,
+  `serverClickSpend = 0` y despacha `cat-click-report-success`.
+  `persistCumulativeClickCount` / `writeCumulativeClickCount` guardan
+  `{count, cuid, environment}`.
+- `applyChestClickConsume(t)`: si `t <= 0` no hace nada. En estado congelado
+  suma `t` a `total_click_consume` y resetea local/spend. En estado normal fija
+  `total_click_count = clamp(serverTotal + local)` (pliega los clicks locales
+  en el total del servidor **solo en el estado local**), suma `t` a
+  `total_click_consume` y resetea local/spend.
+- `spendClickCount(t)`: exige `totalClickCount >= t`; descuenta primero
+  `localClickCount` y el resto se anota en `serverClickSpend` (solo UI).
+- `incrementLocalClickCount`: no-op si `clickInputPaused` o
+  `localClickCount >= Number.MAX_SAFE_INTEGER`.
+- Estado UI (`useGlobalStore`): `cumulativeClickCount = frozen ? serverTotal :
+  clamp(serverTotal + localClickCount)`; `totalClickCount = frozen ? serverTotal :
+  clamp(serverTotal - total_click_consume - serverClickSpend + localClickCount)`.
+- Socket.IO: `path: "/socket.io"`, `transports: ["websocket"]`,
+  `upgrade: false`, `query: {token, rm}`, `forceNew: true`, `timeout: 1e4`,
+  `reconnection: false`. `rm` = `room_no` si existe; si no, `String(userInfo.id)`.
+  Eventos entrantes observados: `rj, rl, ro, rk, rt, rs, rd, rc, ru, fd`; se
+  emiten `rc` y `rd` además de `cr`. Sin frames por lotes.
+
+### 9.3 Contratos de endpoints verificados (Fase 4A)
+
+| Método | Ruta | Cuerpo | Respuesta/normalización |
+|---|---|---|---|
+| GET | `/api/frontend/user/me` | — | Auth. `id` (para `rm`), `cuid`, `nickname`, `player_type`, `total_click_count`, `total_click_consume`, `room_no`, `character`, `accessory`, `emote`, `role_id` |
+| PUT | `/api/frontend/user/me/appearance` | `{character_asset_id, accessory_asset_id, emote_asset_ids}` | Auth. Solo PUT; GET devuelve 405; cuerpo vacío → 10001 |
+| POST | `/api/frontend/bags/list` | `{}` | Auth. Array; `normalizeBagList` pasa `rarity` a minúsculas y `role_id` a string (`"0"` si vacío = universal). Campos por item: `asset_id`, `asset_name`, `asset_type`, `rarity`, `role_id`, `is_collect`, `quantity`, … |
+| POST | `/api/frontend/chests/open` | `{place, click_num}` (`place`: `"left"`/`"right"`; `click_num` = `cumulativeClickCount`) | Auth. `{click_consume, asset_name, asset_type, asset_id, rarity_type}` |
+| GET | `/api/frontend/presets` | — | Auth. Array normalizado con `normalizePresetList` |
+| POST | `/api/frontend/presets` | `{character_asset_id, accessory_asset_id, emote_asset_ids}` | Auth |
+| PUT | `/api/frontend/presets` | Preset aplanado (`preset_id`, IDs y offsets) | Auth. El segundo argumento `errorToastMessage` es opción UI, no campo de negocio |
+| DELETE | `/api/frontend/presets` | `{preset_id}` | Auth |
+| POST | `/api/frontend/assets/favorites` | `{asset_id}` | Auth |
+| POST | `/api/frontend/assets/favorites/cancel` | `{asset_id}` | Auth |
+| POST | `/api/frontend/assets/synthesis` | `{asset_ids}` | Auth |
+| POST | `/api/frontend/assets/synthesis/same-level` | `{asset_ids}` | Auth |
+| POST | `/api/frontend/redeems/use` | `{code}` | Auth |
+| POST | `/api/frontend/rooms` | `{}` | Auth. Crear sala |
+| POST | `/api/frontend/rooms/join` | `{room_no}` | Auth |
+| POST | `/api/frontend/rooms/random-join` | `{}` | Auth |
+| POST | `/api/frontend/rooms/public` | `{room_no, is_public}` | Auth |
+| GET | `/api/common/atlas` | — | Sin auth. 929 entradas normalizadas por `normalizeAtlasList` |
+
+Detalles de normalización y reglas de UI verificados:
+
+- **Bag / rarezas**: orden `["epic", "rare", "uncommon", "common"]`
+  (`compareBagRarityOrder`); `sortBagAppearancesByCollect` ordena por
+  `is_collect` descendente y luego rareza. `quantity` se usa para detectar
+  ítems nuevos. `role_id` `"0"` es universal (`isUniversalBagAsset`).
+- **Cofres**: el cliente valida `click_consume` finito y `> 0` (si no, error
+  local `click_consume_invalid`); si `totalClickCount < click_consume` muestra
+  `click_not_enough`; si faltan `asset_name`/`asset_type` → `asset_missing`.
+  En éxito llama `applyChestClickConsume(click_consume)` y reproduce la
+  recompensa. Los errores de negocio del servidor se mapean por código
+  (`click_consume_invalid`, `click_not_enough`). El cooldown visual de cofres
+  (`left_treasure_chest` / `right_treasure_chest`) se calcula en cliente con
+  `left_next_time`/`right_next_time` y el reloj de `activity-config`
+  (`server_time`, `Fo(...)`/`lo()` por segundo); `wh(place)` arma el cooldown.
+- **Presets**: `normalizePresetList` exige `character_asset_id > 0`; si
+  `preset_id` no es entero positivo asigna uno sintético `-(n+1)`; conserva
+  `accessory_asset_id > 0` opcional, nombres, y offsets
+  `character_offset_x/y`, `character_my_offset_x/y`,
+  `accessory_offset_x/y`, `accessory_my_offset_x/y`; emotes normalizados con
+  `normalizePresetEmotes` a `{asset_id, asset_name?, x?, y?}`.
+- **Atlas**: `normalizeAtlasList` acepta array o mapa agrupado y produce
+  `{asset_code, asset_id, asset_name, asset_type (por defecto
+  "character_skin_atlas"), rarity, region_code, role_id, series_name,
+  star_level}`. `resolveAtlasRoleId` deriva el rol de `role_<id>_...` o
+  `emote_<id>_...` (si no, `"0"`); `resolveAtlasSeriesName` lo deriva de
+  `series_name`/`series_id` o del nombre de archivo. En el catálogo de assets,
+  `asset_type` de atlas: `character_skin_atlas` (272),
+  `accessory_atlas` (135), `emote_atlas` (522).
+- **Catálogo `appearance_asset.json`**: `normalizeAtlasEntry` exige `url` y
+  `height_light_id > 0` y conserva `game_role_id`, `offset_x/y`,
+  `my_offset_x/y`; `normalizeAssetEntry` exige `url` y conserva `game_role_id`
+  y offsets. Cada skin de `character_skin` tiene `url` + capas
+  `body1..3`/`head1..2` con sus propios `url/offset_*/my_offset_*`.
+  `resolveAppearanceAssetDisplayUrl` / `resolveAppearanceAtlasUrl` construyen la
+  URL final contra `assets_host`.
+- **Offsets de apariencia**: `getUserAccessoryOffset(e)` (alias `ff` en el
+  componente pet) devuelve `{x: offset_x, y: offset_y}` y
+  `getUserCharacterMyOffset(e)` (alias `sg`) `{x: my_offset_x, y: my_offset_y}`;
+  ambos leen la **skin del personaje** (`e.character`, tipo `character_skin`).
+  Los offsets propios del accesorio (`accessory_offset_*`,
+  `accessory_my_offset_*`) se usan al aplicar apariencia/presets, no en el
+  transform principal del render (ver `docs/assets-audit.md`).
+- **Salas**: los endpoints HTTP crean/unen/salen de sala y los eventos
+  Socket.IO (`rc`, `rd`, `rl`, `rj`, `ro`, `rk`, `rt`, `rs`, `ru`, `fd`)
+  sincronizan el estado; los ACK de sala usan el mismo `c` con `0/200` como
+  éxito.
+
+### 9.4 Plan de Bloques B y C (resumen)
+
+- **Bloque B (Go puro)**:
+  - `internal/api` + `internal/core`: tratar `80013` como rechazo silencioso
+    sin actualizar total ni limpiar pendientes; reintento a 30 s solo si la
+    revisión no cambió; `cr` siempre absoluto y sin lotes; revisión/descarte de
+    ACK viejos; ACK `0/200` como éxito y errores de sesión como hasta ahora.
+  - `internal/core`: reflejar `applyChestClickConsume` y `spendClickCount` para
+    que el total absoluto reportado y la UI de clicks gastados coincidan.
+  - `internal/assetcache`: resolver capas `body1..3`/`head1..2` por acción con
+    `normalizeCharacterLayerAction`, descarga bajo demanda y caché en disco.
+  - `internal/pet` + `mobile/`: animación real de capas (`body`/`head` con
+    acciones independientes), compositor de malla unificada pet + accesorio y
+    toggle de resolución nativa/mitad.
+- **Bloque C (Android shell mínimo + Go puro)**:
+  - Pinch con overlay temporal `MATCH_PARENT` (un dedo dentro y otro fuera).
+  - Minimizar a burbuja y restaurar.
+  - Selector de personajes, accesorios, emotes y cofres; fuente personalizada
+    si es viable.
+  - Toque global opcional: `ACTION_OUTSIDE` sin root y modo root reutilizando
+    `internal/input` (`evdev`), manteniendo solo detección de actividad.
