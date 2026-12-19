@@ -33,5 +33,5 @@ android {
 }
 
 dependencies {
-    implementation(name = "wuwatappo", ext = "aar")
+    implementation(group = null, name = "wuwatappo", ext = "aar")
 }
