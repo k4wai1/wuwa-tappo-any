@@ -18,6 +18,7 @@ type fakeSyncer struct {
 	sent     []int64
 	codes    []int
 	code     int
+	codeSeq  []int
 	failNext error
 	onCall   func()
 }
@@ -32,6 +33,10 @@ func (f *fakeSyncer) Report(_ context.Context, num int64) (int, error) {
 		return 0, err
 	}
 	code := f.code
+	if len(f.codeSeq) > 0 {
+		code = f.codeSeq[0]
+		f.codeSeq = f.codeSeq[1:]
+	}
 	f.codes = append(f.codes, code)
 	cb := f.onCall
 	f.mu.Unlock()
@@ -382,5 +387,156 @@ func TestConcurrentTapsAndFlush(t *testing.T) {
 	st := e.Stats()
 	if st.ServerTotal != want || st.LocalTotal != want || st.Pending != 0 {
 		t.Fatalf("stats = %+v, quiero total %d", st, want)
+	}
+}
+
+func TestAck80013CooldownKeepsPendingSilently(t *testing.T) {
+	f := &fakeSyncer{code: 80013}
+	e := startedEngine(t, f, Options{})
+	_ = e.SetServerTotal(50)
+	_ = e.AddLocalTaps(5)
+	if _, err := e.Flush(context.Background()); !errors.Is(err, ErrAckCooldown) {
+		t.Fatalf("err = %v, quiero ErrAckCooldown", err)
+	}
+	st := e.Stats()
+	if st.ServerTotal != 50 || st.Pending != 5 || st.LocalTotal != 55 {
+		t.Fatalf("estado tras 80013 = %+v", st)
+	}
+	if !st.HasAck || st.LastAckCode != 80013 || st.LastError != "" || st.SyncedReports != 0 {
+		t.Fatalf("ACK 80013 debe ser silencioso: %+v", st)
+	}
+}
+
+func TestDefaultOptionsRespectServerCooldown(t *testing.T) {
+	o := DefaultOptions()
+	if o.MinInterval != 30*time.Second || o.MaxInterval != 30*time.Second || o.Cooldown != 30*time.Second {
+		t.Fatalf("DefaultOptions = %+v", o)
+	}
+	if !IsAckCooldownCode(80013) || !IsAckBelowServerTotalCode(80022) {
+		t.Fatal("códigos de ACK esperados no reconocidos")
+	}
+}
+
+func TestRunDefersRetryAfter80013AndRespectsRevision(t *testing.T) {
+	f := &fakeSyncer{codeSeq: []int{80013, 0}}
+	e := startedEngine(t, f, Options{
+		Debounce:     5 * time.Millisecond,
+		MinInterval:  5 * time.Millisecond,
+		MaxInterval:  5 * time.Millisecond,
+		Cooldown:     60 * time.Millisecond,
+		FlushTimeout: 200 * time.Millisecond,
+	})
+	_ = e.SetServerTotal(20)
+	_ = e.AddLocalTaps(2)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- e.Run(ctx) }()
+
+	// Primer envío: 80013. No debe reintentar antes del cooldown.
+	deadline := time.After(time.Second)
+	for {
+		st := e.Stats()
+		if st.HasAck && st.LastAckCode == 80013 {
+			break
+		}
+		select {
+		case <-deadline:
+			cancel()
+			t.Fatalf("no se recibió ACK 80013: %+v", st)
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+	firstAck := time.Now()
+	// Espera al reintento exitoso; debe tardar al menos ~Cooldown.
+	for {
+		if e.Stats().ServerTotal == 22 && e.Stats().Pending == 0 {
+			break
+		}
+		select {
+		case <-time.After(time.Second):
+			cancel()
+			t.Fatalf("no reintentó tras cooldown: %+v", e.Stats())
+		default:
+		}
+	}
+	if elapsed := time.Since(firstAck); elapsed < 50*time.Millisecond {
+		cancel()
+		t.Fatalf("reintentó demasiado pronto: %v", elapsed)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run() error: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Run no terminó")
+	}
+	calls, codes := f.snapshot()
+	if len(calls) != 2 || calls[0] != 22 || calls[1] != 22 || codes[0] != 80013 || codes[1] != 0 {
+		t.Fatalf("envíos = %v codes=%v", calls, codes)
+	}
+}
+
+func TestRun80013RetryDiscardedWhenRevisionChanges(t *testing.T) {
+	f := &fakeSyncer{codeSeq: []int{80013, 0}}
+	e := startedEngine(t, f, Options{
+		Debounce:     5 * time.Millisecond,
+		MinInterval:  5 * time.Millisecond,
+		MaxInterval:  5 * time.Millisecond,
+		Cooldown:     5 * time.Second,
+		FlushTimeout: 200 * time.Millisecond,
+	})
+	_ = e.SetServerTotal(20)
+	_ = e.AddLocalTaps(2)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- e.Run(ctx) }()
+
+	deadline := time.After(time.Second)
+	for !e.Stats().HasAck {
+		select {
+		case <-deadline:
+			cancel()
+			t.Fatalf("sin ACK inicial: %+v", e.Stats())
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+	if e.Stats().LastAckCode != 80013 {
+		cancel()
+		t.Fatalf("ACK inicial = %+v", e.Stats())
+	}
+	// Nueva revisión: invalida el cooldown de 5 s y debe reintentar enseguida.
+	if err := e.SetServerTotal(30); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	deadline = time.After(500 * time.Millisecond)
+	for {
+		st := e.Stats()
+		if st.ServerTotal == 32 && st.Pending == 0 {
+			break
+		}
+		select {
+		case <-deadline:
+			cancel()
+			t.Fatalf("no reintentó con nueva revisión: %+v", st)
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run() error: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Run no terminó")
+	}
+	calls, _ := f.snapshot()
+	if len(calls) < 2 || calls[0] != 22 || calls[1] != 32 {
+		t.Fatalf("envíos = %v, quiero [22 32]", calls)
 	}
 }

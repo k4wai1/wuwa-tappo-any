@@ -17,6 +17,10 @@ const (
 	SuccessCode = 0
 	// AuthSuccessCode es el segundo código de éxito aceptado (API_AUTH_SUCCESS_CODE).
 	AuthSuccessCode = 200
+	// AckCooldownCode es el ACK de `cr` rechazado por frecuencia/cooldown (80013).
+	AckCooldownCode = 80013
+	// AckContinueBelowCode indica un `num` inferior al total del servidor (80022).
+	AckContinueBelowCode = 80022
 )
 
 // Syncer abstrae el envío del total absoluto por el socket.
@@ -60,6 +64,9 @@ var (
 	ErrNoSyncer = errors.New("core: syncer no configurado")
 	// ErrAckRejected indica un ACK con código de negocio no exitoso.
 	ErrAckRejected = errors.New("core: ACK rechazado por el servidor")
+	// ErrAckCooldown indica el ACK 80013: reporte rechazado por frecuencia;
+	// los pendientes se conservan y el reintento se difiere Cooldown.
+	ErrAckCooldown = errors.New("core: ACK en cooldown")
 	// ErrSessionInvalid indica un ACK con código de sesión inválida.
 	ErrSessionInvalid = errors.New("core: sesión inválida")
 	// ErrStaleSync indica que el ACK corresponde a una sesión/total ya reemplazado.
@@ -76,21 +83,33 @@ func IsSessionInvalidCode(code int) bool {
 	return code == 10002 || code == 10003 || code == 10024
 }
 
+// IsAckCooldownCode indica el rechazo silencioso por frecuencia (80013).
+func IsAckCooldownCode(code int) bool { return code == AckCooldownCode }
+
+// IsAckBelowServerTotalCode indica que el num reportado es menor que el total
+// actual del servidor (80022).
+func IsAckBelowServerTotalCode(code int) bool { return code == AckContinueBelowCode }
+
 // Options controla el debounce/throttling de Run. Los valores cero usan los
-// valores por defecto (debounce 500 ms, mínimo 2 s entre envíos, máximo 30 s).
+// valores por defecto (debounce 500 ms, mínimo y máximo 30 s entre envíos,
+// cooldown 30 s para ACK 80013).
 type Options struct {
 	Debounce     time.Duration
 	MinInterval  time.Duration
 	MaxInterval  time.Duration
+	Cooldown     time.Duration
 	FlushTimeout time.Duration
 }
 
 // DefaultOptions devuelve una configuración conservadora para el socket.
+// El servidor rechaza con 80013 los reportes demasiado frecuentes: el cliente
+// original reporta cada ~30 s (y difiere 30 s el reintento tras 80013).
 func DefaultOptions() Options {
 	return Options{
 		Debounce:     500 * time.Millisecond,
-		MinInterval:  2 * time.Second,
+		MinInterval:  30 * time.Second,
 		MaxInterval:  30 * time.Second,
+		Cooldown:     30 * time.Second,
 		FlushTimeout: 10 * time.Second,
 	}
 }
@@ -105,6 +124,9 @@ func (o Options) normalized() Options {
 	}
 	if o.MaxInterval > 0 {
 		d.MaxInterval = o.MaxInterval
+	}
+	if o.Cooldown > 0 {
+		d.Cooldown = o.Cooldown
 	}
 	if o.FlushTimeout > 0 {
 		d.FlushTimeout = o.FlushTimeout
@@ -191,6 +213,10 @@ func (e *Engine) SetServerTotal(total int64) error {
 	e.server = total
 	e.epoch++
 	e.mu.Unlock()
+	select {
+	case e.notify <- struct{}{}:
+	default:
+	}
 	return nil
 }
 
@@ -216,6 +242,12 @@ func (e *Engine) AddLocalTaps(n int64) error {
 
 // AddTap es un alias de AddLocalTaps(1).
 func (e *Engine) AddTap() error { return e.AddLocalTaps(1) }
+
+func (e *Engine) epochNow() uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.epoch
+}
 
 // PendingSync devuelve los taps locales aún no confirmados por el servidor.
 func (e *Engine) PendingSync() int64 {
@@ -306,6 +338,12 @@ func (e *Engine) Flush(ctx context.Context) (int64, error) {
 		e.reports++
 		return sentNum, nil
 	}
+	if IsAckCooldownCode(code) {
+		// 80013 es rechazo silencioso por frecuencia: no toca total ni
+		// pendientes; Run difiere el reintento Cooldown.
+		e.lastErr = nil
+		return 0, fmt.Errorf("%w: code %d", ErrAckCooldown, code)
+	}
 	if IsSessionInvalidCode(code) {
 		e.lastErr = fmt.Errorf("%w: code %d", ErrSessionInvalid, code)
 		return 0, e.lastErr
@@ -326,6 +364,8 @@ func (e *Engine) Run(ctx context.Context) error {
 		firstDirty time.Time
 		lastDirty  time.Time
 		lastSent   time.Time
+		pauseUntil time.Time
+		pauseEpoch uint64
 	)
 	stopTimer := func() {
 		if timer != nil {
@@ -343,11 +383,19 @@ func (e *Engine) Run(ctx context.Context) error {
 
 	reschedule := func() {
 		stopTimer()
-		pending := e.PendingSync()
+		e.mu.Lock()
+		pending := e.pending
+		epoch := e.epoch
+		e.mu.Unlock()
 		if pending == 0 {
 			firstDirty = time.Time{}
 			lastDirty = time.Time{}
 			return
+		}
+		if !pauseUntil.IsZero() && pauseEpoch != epoch {
+			// La revisión cambió (nuevo total del servidor): el cooldown
+			// anterior ya no aplica.
+			pauseUntil = time.Time{}
 		}
 		now := time.Now()
 		if firstDirty.IsZero() {
@@ -369,6 +417,9 @@ func (e *Engine) Run(ctx context.Context) error {
 					due = earliest
 				}
 			}
+		}
+		if !pauseUntil.IsZero() && pauseEpoch == epoch && pauseUntil.After(due) {
+			due = pauseUntil
 		}
 		wait := time.Until(due)
 		if wait < 0 {
@@ -411,13 +462,24 @@ func (e *Engine) Run(ctx context.Context) error {
 			_, err := e.Flush(flushCtx)
 			cancel()
 			lastSent = time.Now()
-			if err != nil && ctx.Err() == nil {
+			switch {
+			case errors.Is(err, ErrAckCooldown):
+				// Reintento diferido Cooldown solo si la revisión no cambia.
+				pauseUntil = lastSent.Add(o.Cooldown)
+				pauseEpoch = e.epochNow()
+				firstDirty = lastSent
+				lastDirty = lastSent
+			case err != nil && ctx.Err() == nil:
 				// Reintento tras MinInterval/debounce manteniendo pendiente.
+				pauseUntil = time.Time{}
 				firstDirty = lastSent
 				lastDirty = lastSent
-			} else if err == nil {
+			case err == nil:
+				pauseUntil = time.Time{}
 				firstDirty = lastSent
 				lastDirty = lastSent
+			default:
+				pauseUntil = time.Time{}
 			}
 			if e.PendingSync() > 0 {
 				reschedule()

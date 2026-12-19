@@ -329,7 +329,10 @@ Implementado en Fase 1 respetando este contrato:
   tests.
 - `internal/core`: contador por total absoluto (`SetServerTotal`,
   `AddLocalTaps`, `PendingSync`, `NextTotal`, `Flush`), ACK por código y
-  `Run` con debounce/throttling (500 ms / 2 s / máximo 30 s por defecto).
+  `Run` con debounce/throttling (debounce 500 ms, intervalo mínimo/máximo
+  30 s y cooldown 30 s para ACK `80013` por defecto; `80013` no actualiza
+  total ni limpia pendientes y el reintento se descarta si cambia la
+  revisión/`SetServerTotal`).
 - `internal/extractor`: extracción BYO-EXE en Go puro (NSIS LZMA sólido,
   tabla de punteros/Brotli con fallback para app truncada, `DirSink` seguro y
   `manifest.json` con metadatos/dimensiones) y aviso claro si el SHA-256 no
@@ -362,10 +365,14 @@ Auditoría de solo lectura del bundle `1.0.6` (sin modificar `android/` ni
   error fatal. El rango de errores de negocio conocido incluye
   `[80001, 80021]`, por lo que `80013` es un error de negocio reconocido.
 - El bundle solo documenta el **tratamiento**, no la causa semántica: no hay
-  mensaje i18n local para `80013`. Por el patrón (rechazo del reporte `cr` con
-  reintento diferido de 30 s) se interpreta como *cooldown / límite de
-  frecuencia o reporte no aceptado temporalmente* (**inferido**; confirmar con
-  tráfico real o diccionario remoto).
+  mensaje i18n local para `80013`. **Confirmado con tráfico real** (cliente Go
+  contra el backend global): `cr` enviado inmediatamente después de un `cr`
+  aceptado devuelve `80013`; pasada la ventana de ~30 s el mismo reporte se
+  acepta con `0`. Es un **rechazo por frecuencia/cooldown** (el cliente
+  original reporta como máximo cada ~30 s; tras `cr` sólo se encadena el
+  siguiente `je(true, P)` a los 30 s). No confundir con `80022`: cuando el
+  `num` es menor que el `total_click_count` actual del servidor, el ACK es
+  `80022` (fuera del rango de negocio conocido) y no `80013`.
 - `handleSocketAckCode(e)` convierte el ACK en `ApiBusinessError` y llama a
   `showApiErrorToast` (silencioso para `80013`); `logSocketAckError` registra
   `[SOCKET] ack <código> c=<valor>`. En éxito (`c` 0 o 200) no hay toast.
