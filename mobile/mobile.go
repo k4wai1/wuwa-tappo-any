@@ -279,13 +279,13 @@ func CompleteWebLogin(callbackURL string) error {
 	return nil
 }
 
-func SyncStatus() Status {
+func SyncStatus() *Status {
 	mu.Lock()
 	defer mu.Unlock()
 	if !b.inited {
-		return Status{}
+		return &Status{}
 	}
-	st := Status{
+	st := &Status{
 		ScaleFactor:  b.cfg.ScaleFactor,
 		SpriteSource: b.spriteSrc,
 	}
@@ -325,11 +325,11 @@ func SyncStatus() Status {
 	return st
 }
 
-func Me() (UserInfo, error) {
+func Me() (*UserInfo, error) {
 	mu.Lock()
 	if !b.inited {
 		mu.Unlock()
-		return UserInfo{}, errors.New("mobile: llama a Init primero")
+		return nil, errors.New("mobile: llama a Init primero")
 	}
 	cfg := b.cfg
 	mu.Unlock()
@@ -338,37 +338,38 @@ func Me() (UserInfo, error) {
 	defer cancel()
 	_, _, user, err := session.LoadClient(ctx, cfg)
 	if err != nil {
-		return UserInfo{}, err
+		return nil, err
 	}
 	mu.Lock()
 	b.user = user
 	b.hasUser = true
 	b.reloadLocalSpriteLocked()
 	mu.Unlock()
-	return userInfo(user), nil
+	ui := userInfo(user)
+	return &ui, nil
 }
 
-func ExtractExe(exePath string, skipFonts bool) (ExtractResult, error) {
+func ExtractExe(exePath string, skipFonts bool) (*ExtractResult, error) {
 	mu.Lock()
 	if !b.inited {
 		mu.Unlock()
-		return ExtractResult{}, errors.New("mobile: llama a Init primero")
+		return nil, errors.New("mobile: llama a Init primero")
 	}
 	cfg := b.cfg
 	mu.Unlock()
 
 	assetsDir, err := cfg.AssetsDirPath()
 	if err != nil {
-		return ExtractResult{}, err
+		return nil, err
 	}
 	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
-		return ExtractResult{}, err
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 	res, err := (&extractor.Extractor{SkipFonts: skipFonts}).Extract(ctx, exePath, assetsDir)
 	if err != nil {
-		return ExtractResult{}, err
+		return nil, err
 	}
 	var warnings []string
 	if res.Verification.Warning != "" {
@@ -378,7 +379,7 @@ func ExtractExe(exePath string, skipFonts bool) (ExtractResult, error) {
 	mu.Lock()
 	b.reloadLocalSpriteLocked()
 	mu.Unlock()
-	return ExtractResult{
+	return &ExtractResult{
 		Sha256:             res.Verification.SHA256,
 		MatchesRecommended: res.Verification.MatchesRecommended,
 		Container:          string(res.Verification.Container),
@@ -392,11 +393,11 @@ func ExtractExe(exePath string, skipFonts bool) (ExtractResult, error) {
 	}, nil
 }
 
-func SyncActiveAssets() (AssetResult, error) {
+func SyncActiveAssets() (*AssetResult, error) {
 	mu.Lock()
 	if !b.inited {
 		mu.Unlock()
-		return AssetResult{}, errors.New("mobile: llama a Init primero")
+		return nil, errors.New("mobile: llama a Init primero")
 	}
 	cfg := b.cfg
 	mu.Unlock()
@@ -405,22 +406,22 @@ func SyncActiveAssets() (AssetResult, error) {
 	defer cancel()
 	_, client, user, err := session.LoadClient(ctx, cfg)
 	if err != nil {
-		return AssetResult{}, err
+		return nil, err
 	}
 	base, err := cfg.AssetsDirPath()
 	if err != nil {
-		return AssetResult{}, err
+		return nil, err
 	}
 	if err := os.MkdirAll(base, 0o755); err != nil {
-		return AssetResult{}, err
+		return nil, err
 	}
 	store, err := assetcache.New(assetcache.Config{BaseDir: base})
 	if err != nil {
-		return AssetResult{}, err
+		return nil, err
 	}
 	status, err := store.SyncCatalog(ctx, client)
 	if err != nil {
-		return AssetResult{}, err
+		return nil, err
 	}
 
 	type target struct {
@@ -463,7 +464,7 @@ func SyncActiveAssets() (AssetResult, error) {
 			seen[rawURL] = true
 			asset, err := store.Resolve(ctx, rawURL)
 			if err != nil {
-				return AssetResult{}, err
+				return nil, err
 			}
 			assetsSeen++
 			totalBytes += asset.Bytes
@@ -497,7 +498,7 @@ func SyncActiveAssets() (AssetResult, error) {
 	if len(charIds) > 0 {
 		charID = charIds[0]
 	}
-	return AssetResult{
+	return &AssetResult{
 		Downloaded:      int32(remoteCount),
 		RemoteBytes:     remoteBytes,
 		Cached:          int32(cacheCount),
@@ -643,11 +644,11 @@ func SetScaleFactor(sf float64) error {
 	return config.Save(b.cfg)
 }
 
-func RenderPet() (Frame, error) {
+func RenderPet() (*Frame, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if !b.inited {
-		return Frame{}, errors.New("mobile: llama a Init primero")
+		return nil, errors.New("mobile: llama a Init primero")
 	}
 	now := time.Now()
 	dt := now.Sub(b.lastFrame)
@@ -678,9 +679,10 @@ func RenderPet() (Frame, error) {
 		total = b.lastTotal
 	}
 	if b.sprite == nil {
-		return Frame{}, errors.New("mobile: sprite no inicializado")
+		return nil, errors.New("mobile: sprite no inicializado")
 	}
-	return renderPetFrame(b.sprite, b.cfg.ScaleFactor, st, total, status), nil
+	f := renderPetFrame(b.sprite, b.cfg.ScaleFactor, st, total, status)
+	return &f, nil
 }
 
 func (b *bridge) reloadLocalSpriteLocked() {
