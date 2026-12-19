@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Wuwa Tappo</string>
+    <string name="title">Wuwa Tappo 1.0.6</string>
+    <string name="subtitle">Overlay de mascota y contador — Go nativo</string>
+    <string name="status_loading">Cargando estado…</string>
+    <string name="login_button">Iniciar sesión con Kuro</string>
+    <string name="sync_button">Sincronizar assets del pet</string>
+    <string name="pick_exe_button">Elegir WuwaTappo…setup.exe</string>
+    <string name="skip_fonts">Omitir fuentes .woff2 (~58 MB)</string>
+    <string name="start_overlay">Activar overlay</string>
+    <string name="stop_overlay">Detener overlay</string>
+    <string name="overlay_permission">Permiso de overlay necesario</string>
+    <string name="hint">El .exe de Kuro Games lo aporta el usuario y nunca se sube al repo. Si no hay assets, se usa una mascota procedural.</string>
+    <string name="menu_open_app">Abrir app</string>
+    <string name="menu_sync_now">Sincronizar ahora</string>
+    <string name="menu_close_overlay">Cerrar overlay</string>
+    <string name="menu_syncing">Sincronizando…</string>
+</resources>

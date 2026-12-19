@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/cream</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:statusBarColor">@color/cream</item>
+        <item name="android:navigationBarColor">@color/cream</item>
+        <item name="android:textColorPrimary">@color/brown</item>
+        <item name="android:textColorSecondary">@color/brown_secondary</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+
+    <style name="PaletteButton" parent="@android:style/Widget.Material.Button">
+        <item name="android:background">@drawable/btn_bg</item>
+        <item name="android:backgroundTint">@null</item>
+        <item name="android:textColor">@color/brown_dark</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:paddingTop">10dp</item>
+        <item name="android:paddingBottom">10dp</item>
+        <item name="android:minHeight">48dp</item>
+    </style>
+</resources>

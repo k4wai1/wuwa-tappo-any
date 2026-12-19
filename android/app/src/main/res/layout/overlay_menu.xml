@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/menuRoot"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:background="@drawable/card_bg"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <TextView
+        android:id="@+id/menuStatus"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:maxWidth="240dp"
+        android:textColor="@color/brown"
+        android:textSize="13sp" />
+
+    <Button
+        android:id="@+id/menuOpen"
+        style="@style/PaletteButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:minWidth="180dp"
+        android:text="@string/menu_open_app" />
+
+    <Button
+        android:id="@+id/menuSync"
+        style="@style/PaletteButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:minWidth="180dp"
+        android:text="@string/menu_sync_now" />
+
+    <Button
+        android:id="@+id/menuClose"
+        style="@style/PaletteButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:minWidth="180dp"
+        android:text="@string/menu_close_overlay" />
+</LinearLayout>

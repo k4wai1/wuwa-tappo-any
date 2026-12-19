@@ -1,0 +1,194 @@
+package mobile
+
+import (
+	"image"
+	"image/color"
+	"image/png"
+	"math"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/k4wai1/wuwa-tappo-any/internal/config"
+)
+
+func setupBridge(t *testing.T) (string, string) {
+	t.Helper()
+	data := t.TempDir()
+	cache := t.TempDir()
+	t.Cleanup(func() {
+		_ = StopLive()
+	})
+	if err := Init(data, cache); err != nil {
+		t.Fatal(err)
+	}
+	return data, cache
+}
+
+func TestInitAndProceduralFrame(t *testing.T) {
+	setupBridge(t)
+	st := SyncStatus()
+	if st.ScaleFactor != config.DefaultScale {
+		t.Fatalf("scale = %.2f, quiero %.2f", st.ScaleFactor, config.DefaultScale)
+	}
+	if st.HasSession || st.LoggedIn {
+		t.Fatalf("no debe haber sesión: %+v", st)
+	}
+	if st.SpriteSource != "procedural" {
+		t.Fatalf("sprite source = %q, quiero procedural", st.SpriteSource)
+	}
+	if st.SurfaceWidth != 65 || st.SurfaceHeight != 54 {
+		t.Fatalf("surface 0.5 = %dx%d, quiero 65x54", st.SurfaceWidth, st.SurfaceHeight)
+	}
+
+	frame, err := RenderPet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frame.Width != 65 || frame.Height != 54 || len(frame.Pix) != 65*54*4 {
+		t.Fatalf("frame = %dx%d len=%d", frame.Width, frame.Height, len(frame.Pix))
+	}
+	if frame.Active {
+		t.Fatal("pet no debería estar activo en reposo")
+	}
+	nonZero := 0
+	for i := 3; i < len(frame.Pix); i += 4 {
+		if frame.Pix[i] != 0 {
+			nonZero++
+		}
+	}
+	if nonZero == 0 {
+		t.Fatal("frame vacío")
+	}
+
+	if err := SetScaleFactor(2.0); err != nil {
+		t.Fatal(err)
+	}
+	st = SyncStatus()
+	if st.SurfaceWidth != 260 || st.SurfaceHeight != 214 {
+		t.Fatalf("surface 2.0 = %dx%d, quiero 260x214", st.SurfaceWidth, st.SurfaceHeight)
+	}
+}
+
+func TestLocalCachedSpriteWithoutNetwork(t *testing.T) {
+	data := t.TempDir()
+	cache := t.TempDir()
+	t.Cleanup(func() { _ = StopLive() })
+
+	root := filepath.Join(cache, "cache", config.AppDirName, "assets")
+	if err := os.MkdirAll(filepath.Join(root, "character"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	catalog := `{"character_skin":{"800":{"url":"character/test.png"}}}`
+	if err := os.WriteFile(filepath.Join(root, "appearance_asset.json"), []byte(catalog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewNRGBA(image.Rect(0, 0, 100, 100))
+	for y := 30; y < 70; y++ {
+		for x := 30; x < 70; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 120, G: 200, B: 180, A: 255})
+		}
+	}
+	f, err := os.Create(filepath.Join(root, "character", "test.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Init(data, cache); err != nil {
+		t.Fatal(err)
+	}
+	st := SyncStatus()
+	if st.SpriteSource != "cache test.png" {
+		t.Fatalf("sprite source = %q, quiero cache test.png", st.SpriteSource)
+	}
+	if st.SpriteWidth != 48 || st.SpriteHeight != 48 {
+		t.Fatalf("sprite = %dx%d, quiero 48x48", st.SpriteWidth, st.SpriteHeight)
+	}
+	if st.SurfaceWidth != 65 || st.SurfaceHeight != 33 {
+		t.Fatalf("surface = %dx%d, quiero 65x33", st.SurfaceWidth, st.SurfaceHeight)
+	}
+	frame, err := RenderPet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frame.Width != 65 || frame.Height != 33 {
+		t.Fatalf("frame = %dx%d, quiero 65x33", frame.Width, frame.Height)
+	}
+}
+
+func TestOnTapsRequiresLive(t *testing.T) {
+	setupBridge(t)
+	if err := OnTaps(1); err == nil {
+		t.Fatal("OnTaps sin live debía fallar")
+	}
+	if err := OnTaps(0); err == nil {
+		t.Fatal("OnTaps(0) debía fallar")
+	}
+}
+
+func TestBuildLoginURLAndStateValidation(t *testing.T) {
+	setupBridge(t)
+	raw, err := BuildLoginURL("es")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(u.Host, "login-wutheringwaves-wuwatapp") {
+		t.Fatalf("host de login inesperado: %q", u.Host)
+	}
+	q := u.Query()
+	if q.Get("state") == "" || q.Get("scheme") != "wuwa-buddy" || q.Get("lang") != "es" {
+		t.Fatalf("query de login inesperada: %v", q)
+	}
+	err = CompleteWebLogin("wuwa-buddy://auth/callback?state=otro&access_token=x&cuid=1")
+	if err == nil {
+		t.Fatal("state incorrecto debía fallar")
+	}
+}
+
+func TestSetScaleFactorPersistsAndClamps(t *testing.T) {
+	setupBridge(t)
+	if err := SetScaleFactor(1.0); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ScaleFactor != 1.0 {
+		t.Fatalf("scale persistido = %.2f", cfg.ScaleFactor)
+	}
+	if err := SetScaleFactor(9.9); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ScaleFactor != config.MaxScaleFactor {
+		t.Fatalf("scale clamp = %.2f, quiero %.2f", cfg.ScaleFactor, config.MaxScaleFactor)
+	}
+	if err := SetScaleFactor(math.NaN()); err == nil {
+		t.Fatal("NaN debía fallar")
+	}
+}
+
+func TestExtractExeMissing(t *testing.T) {
+	setupBridge(t)
+	_, err := ExtractExe(filepath.Join(t.TempDir(), "no-existe.exe"), true)
+	if err == nil {
+		t.Fatal("ExtractExe con archivo inexistente debía fallar")
+	}
+}

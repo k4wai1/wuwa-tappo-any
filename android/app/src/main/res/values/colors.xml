@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="cream">#FEF6DD</color>
+    <color name="cream_light">#FDF9ED</color>
+    <color name="brown">#8E5E43</color>
+    <color name="brown_secondary">#995E3F</color>
+    <color name="brown_dark">#845137</color>
+    <color name="border">#E7B77C</color>
+    <color name="button_fill">#FED291</color>
+    <color name="accent">#FFE179</color>
+    <color name="sand">#EBCE9B</color>
+    <color name="ink">#0F0F0F</color>
+</resources>

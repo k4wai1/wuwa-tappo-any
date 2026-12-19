@@ -1,0 +1,25 @@
+# Instalador y volcados de ingeniería inversa
+*.exe
+re-dump/
+extracted/
+*.r2
+*.pcap
+*.pcapng
+
+# Credenciales y config local
+config.json
+session.json
+.env
+
+# Binarios compilados
+bin/
+dist/
+*.apk
+*.aar
+wuwa-tappo-*
+
+# Android (se compila solo en GitHub Actions)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

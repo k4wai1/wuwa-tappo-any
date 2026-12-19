@@ -1,0 +1,903 @@
+package mobile
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/draw"
+	_ "image/png"
+	"math"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/k4wai1/wuwa-tappo-any/internal/api"
+	"github.com/k4wai1/wuwa-tappo-any/internal/assetcache"
+	"github.com/k4wai1/wuwa-tappo-any/internal/config"
+	"github.com/k4wai1/wuwa-tappo-any/internal/core"
+	"github.com/k4wai1/wuwa-tappo-any/internal/extractor"
+	"github.com/k4wai1/wuwa-tappo-any/internal/pet"
+	"github.com/k4wai1/wuwa-tappo-any/internal/session"
+)
+
+const (
+	webLoginPendingFile = "web-login-pending.json"
+	webLoginPendingTTL  = 15 * time.Minute
+)
+
+type Status struct {
+	HasSession    bool
+	LoggedIn      bool
+	Nickname      string
+	UserId        int64
+	LocalTotal    int64
+	ServerTotal   int64
+	Pending       int64
+	SyncedReports int64
+	LastError     string
+	Live          bool
+	ScaleFactor   float64
+	SpriteSource  string
+	SpriteWidth   int32
+	SpriteHeight  int32
+	SurfaceWidth  int32
+	SurfaceHeight int32
+	PetActive     bool
+	AssetsDir     string
+}
+
+type UserInfo struct {
+	UserId      int64
+	Cuid        string
+	Nickname    string
+	Total       int64
+	CharacterId string
+	AccessoryId string
+	EmoteId     string
+}
+
+type ExtractResult struct {
+	Sha256             string
+	MatchesRecommended bool
+	Container          string
+	Version            string
+	Warning            string
+	Assets             int32
+	TotalBytes         int64
+	SkippedFonts       int32
+	SkippedBytes       int64
+	ManifestPath       string
+}
+
+type AssetResult struct {
+	Downloaded      int32
+	RemoteBytes     int64
+	Cached          int32
+	Base            int32
+	Assets          int32
+	TotalBytes      int64
+	CatalogBytes    int64
+	CharacterId     string
+	CharacterAssets int32
+	AccessoryAssets int32
+	EmoteAssets     int32
+}
+
+type Frame struct {
+	Pix    []byte
+	Width  int32
+	Height int32
+	Active bool
+	Total  int64
+	Status string
+}
+
+type webLoginPending struct {
+	State      string `json:"state"`
+	ExpireAtMs int64  `json:"expire_at_ms"`
+}
+
+type bridge struct {
+	inited    bool
+	dataDir   string
+	cacheDir  string
+	cfg       config.Config
+	sprite    *image.NRGBA
+	spriteSrc string
+	pet       *pet.Pet
+	lastFrame time.Time
+	lastTotal int64
+
+	hasUser bool
+	user    api.User
+
+	live      *session.Live
+	eng       *core.Engine
+	engCancel context.CancelFunc
+	engDone   chan error
+}
+
+var (
+	mu sync.Mutex
+	b  bridge
+)
+
+func Init(dataDir, cacheDir string) error {
+	dataDir = strings.TrimSpace(dataDir)
+	cacheDir = strings.TrimSpace(cacheDir)
+	if dataDir == "" {
+		return errors.New("mobile: dataDir vacío")
+	}
+	if cacheDir == "" {
+		cacheDir = filepath.Join(dataDir, "cache")
+	}
+	dataDir = filepath.Clean(dataDir)
+	cacheDir = filepath.Clean(cacheDir)
+
+	mu.Lock()
+	if b.inited && b.dataDir == dataDir && b.cacheDir == cacheDir {
+		mu.Unlock()
+		return nil
+	}
+	mu.Unlock()
+
+	_ = StopLive()
+
+	if err := os.Setenv("XDG_CONFIG_HOME", filepath.Join(dataDir, "config")); err != nil {
+		return err
+	}
+	if err := os.Setenv("XDG_DATA_HOME", filepath.Join(dataDir, "data")); err != nil {
+		return err
+	}
+	if err := os.Setenv("XDG_CACHE_HOME", filepath.Join(cacheDir, "cache")); err != nil {
+		return err
+	}
+	for _, dir := range []string{
+		filepath.Join(dataDir, "config", config.AppDirName),
+		filepath.Join(dataDir, "data", config.AppDirName),
+		filepath.Join(cacheDir, "cache", config.AppDirName, "assets"),
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if err := cfg.Normalize(); err != nil {
+		return err
+	}
+	p := pet.New(pet.Config{ScaleFactor: cfg.ScaleFactor, Frames: 4})
+
+	mu.Lock()
+	b = bridge{
+		inited:    true,
+		dataDir:   dataDir,
+		cacheDir:  cacheDir,
+		cfg:       cfg,
+		sprite:    proceduralSprite(),
+		spriteSrc: "procedural",
+		pet:       p,
+		lastFrame: time.Now(),
+	}
+	b.reloadLocalSpriteLocked()
+	mu.Unlock()
+	return nil
+}
+
+func BuildLoginURL(lang string) (string, error) {
+	mu.Lock()
+	if !b.inited {
+		mu.Unlock()
+		return "", errors.New("mobile: llama a Init primero")
+	}
+	cfg := b.cfg
+	mu.Unlock()
+
+	state, err := api.GenerateWebLoginState()
+	if err != nil {
+		return "", err
+	}
+	loginURL, err := api.BuildWebLoginURL(state, lang)
+	if err != nil {
+		return "", err
+	}
+	if err := saveLoginPending(cfg, state); err != nil {
+		return "", err
+	}
+	return loginURL, nil
+}
+
+func CompleteWebLogin(callbackURL string) error {
+	mu.Lock()
+	if !b.inited {
+		mu.Unlock()
+		return errors.New("mobile: llama a Init primero")
+	}
+	cfg := b.cfg
+	mu.Unlock()
+
+	pending, err := loadLoginPending(cfg)
+	if err != nil {
+		return err
+	}
+	cb, err := api.ParseWebCallback(callbackURL, pending.State)
+	if err != nil {
+		return err
+	}
+	client := api.NewClient(session.BaseURL(cfg), "")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	sess, err := client.LoginWithWebCallback(ctx, cb, func(items []api.Player) (api.Player, error) {
+		if len(items) == 0 {
+			return api.Player{}, api.ErrNoPlayer
+		}
+		return items[0], nil
+	})
+	if err != nil {
+		return err
+	}
+	expireMs := sess.ExpireAtMs()
+	if sess.Token == "" || expireMs <= 0 {
+		return errors.New("login web: respuesta sin token o expire_time válido")
+	}
+	stored := config.Session{
+		InfoToken:     sess.Token,
+		ExpireAtMs:    expireMs,
+		CUID:          cb.CUID,
+		LastLoginTime: int64(sess.ExpireTime),
+	}
+	if err := config.SaveSession(stored); err != nil {
+		return err
+	}
+	if err := clearLoginPending(cfg); err != nil {
+		return err
+	}
+	client.SetToken(sess.Token)
+	user, err := client.Me(ctx)
+	if err != nil {
+		return fmt.Errorf("sesión guardada, pero user/me falló: %w", err)
+	}
+	if user.CUID != "" {
+		stored.CUID = user.CUID
+		if err := config.SaveSession(stored); err != nil {
+			return err
+		}
+	}
+	mu.Lock()
+	b.user = user
+	b.hasUser = true
+	b.reloadLocalSpriteLocked()
+	mu.Unlock()
+	return nil
+}
+
+func SyncStatus() Status {
+	mu.Lock()
+	defer mu.Unlock()
+	if !b.inited {
+		return Status{}
+	}
+	st := Status{
+		ScaleFactor:  b.cfg.ScaleFactor,
+		SpriteSource: b.spriteSrc,
+	}
+	if b.sprite != nil {
+		st.SpriteWidth = int32(b.sprite.Bounds().Dx())
+		st.SpriteHeight = int32(b.sprite.Bounds().Dy())
+	}
+	if dir, err := b.cfg.AssetsDirPath(); err == nil {
+		st.AssetsDir = dir
+	}
+	if _, ok, err := session.LoadOptional(); err == nil {
+		st.HasSession = ok
+	}
+	if b.hasUser {
+		st.LoggedIn = true
+		st.Nickname = b.user.Nickname
+		st.UserId = int64(b.user.ID)
+	}
+	if b.eng != nil {
+		stats := b.eng.Stats()
+		st.LocalTotal = stats.LocalTotal
+		st.ServerTotal = stats.ServerTotal
+		st.Pending = stats.Pending
+		st.SyncedReports = stats.SyncedReports
+		st.LastError = stats.LastError
+	} else {
+		st.LocalTotal = b.lastTotal
+		st.ServerTotal = b.lastTotal
+	}
+	st.Live = b.live != nil
+	if b.pet != nil {
+		st.PetActive = b.pet.State().Active
+	}
+	W, H := frameLayout(b.sprite, b.cfg.ScaleFactor)
+	st.SurfaceWidth = int32(W)
+	st.SurfaceHeight = int32(H)
+	return st
+}
+
+func Me() (UserInfo, error) {
+	mu.Lock()
+	if !b.inited {
+		mu.Unlock()
+		return UserInfo{}, errors.New("mobile: llama a Init primero")
+	}
+	cfg := b.cfg
+	mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, _, user, err := session.LoadClient(ctx, cfg)
+	if err != nil {
+		return UserInfo{}, err
+	}
+	mu.Lock()
+	b.user = user
+	b.hasUser = true
+	b.reloadLocalSpriteLocked()
+	mu.Unlock()
+	return userInfo(user), nil
+}
+
+func ExtractExe(exePath string, skipFonts bool) (ExtractResult, error) {
+	mu.Lock()
+	if !b.inited {
+		mu.Unlock()
+		return ExtractResult{}, errors.New("mobile: llama a Init primero")
+	}
+	cfg := b.cfg
+	mu.Unlock()
+
+	assetsDir, err := cfg.AssetsDirPath()
+	if err != nil {
+		return ExtractResult{}, err
+	}
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		return ExtractResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	res, err := (&extractor.Extractor{SkipFonts: skipFonts}).Extract(ctx, exePath, assetsDir)
+	if err != nil {
+		return ExtractResult{}, err
+	}
+	var warnings []string
+	if res.Verification.Warning != "" {
+		warnings = append(warnings, res.Verification.Warning)
+	}
+	warnings = append(warnings, res.Warnings...)
+	mu.Lock()
+	b.reloadLocalSpriteLocked()
+	mu.Unlock()
+	return ExtractResult{
+		Sha256:             res.Verification.SHA256,
+		MatchesRecommended: res.Verification.MatchesRecommended,
+		Container:          string(res.Verification.Container),
+		Version:            res.Verification.Version,
+		Warning:            strings.Join(warnings, "; "),
+		Assets:             int32(res.Assets),
+		TotalBytes:         res.TotalBytes,
+		SkippedFonts:       int32(res.SkippedFonts),
+		SkippedBytes:       res.SkippedBytes,
+		ManifestPath:       res.ManifestPath,
+	}, nil
+}
+
+func SyncActiveAssets() (AssetResult, error) {
+	mu.Lock()
+	if !b.inited {
+		mu.Unlock()
+		return AssetResult{}, errors.New("mobile: llama a Init primero")
+	}
+	cfg := b.cfg
+	mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	_, client, user, err := session.LoadClient(ctx, cfg)
+	if err != nil {
+		return AssetResult{}, err
+	}
+	base, err := cfg.AssetsDirPath()
+	if err != nil {
+		return AssetResult{}, err
+	}
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		return AssetResult{}, err
+	}
+	store, err := assetcache.New(assetcache.Config{BaseDir: base})
+	if err != nil {
+		return AssetResult{}, err
+	}
+	status, err := store.SyncCatalog(ctx, client)
+	if err != nil {
+		return AssetResult{}, err
+	}
+
+	type target struct {
+		kind string
+		id   string
+	}
+	var targets []target
+	charIds := extractAssetIDs(user.Character)
+	for _, id := range charIds {
+		targets = append(targets, target{assetcache.KindCharacter, id})
+	}
+	for _, id := range extractAssetIDs(user.Accessory) {
+		targets = append(targets, target{assetcache.KindAccessory, id})
+	}
+	for _, id := range extractAssetIDs(user.Emote) {
+		targets = append(targets, target{assetcache.KindEmote, id})
+	}
+
+	var (
+		seen        = map[string]bool{}
+		assetsSeen  int
+		remoteCount int
+		remoteBytes int64
+		cacheCount  int
+		baseCount   int
+		totalBytes  int64
+		charAssets  int
+		accAssets   int
+		emoteAssets int
+	)
+	for _, t := range targets {
+		entry, found := store.Lookup(t.kind, t.id)
+		if !found {
+			continue
+		}
+		for _, rawURL := range assetcache.EntryURLs(entry) {
+			if seen[rawURL] {
+				continue
+			}
+			seen[rawURL] = true
+			asset, err := store.Resolve(ctx, rawURL)
+			if err != nil {
+				return AssetResult{}, err
+			}
+			assetsSeen++
+			totalBytes += asset.Bytes
+			switch asset.Source {
+			case "remote":
+				remoteCount++
+				remoteBytes += asset.Bytes
+			case "cache":
+				cacheCount++
+			case "base":
+				baseCount++
+			}
+			switch t.kind {
+			case assetcache.KindCharacter:
+				charAssets++
+			case assetcache.KindAccessory:
+				accAssets++
+			case assetcache.KindEmote:
+				emoteAssets++
+			}
+		}
+	}
+
+	mu.Lock()
+	b.user = user
+	b.hasUser = true
+	b.reloadLocalSpriteLocked()
+	mu.Unlock()
+
+	charID := ""
+	if len(charIds) > 0 {
+		charID = charIds[0]
+	}
+	return AssetResult{
+		Downloaded:      int32(remoteCount),
+		RemoteBytes:     remoteBytes,
+		Cached:          int32(cacheCount),
+		Base:            int32(baseCount),
+		Assets:          int32(assetsSeen),
+		TotalBytes:      totalBytes,
+		CatalogBytes:    status.CatalogBytes,
+		CharacterId:     charID,
+		CharacterAssets: int32(charAssets),
+		AccessoryAssets: int32(accAssets),
+		EmoteAssets:     int32(emoteAssets),
+	}, nil
+}
+
+func StartLive() error {
+	mu.Lock()
+	if !b.inited {
+		mu.Unlock()
+		return errors.New("mobile: llama a Init primero")
+	}
+	if b.live != nil && b.eng != nil {
+		mu.Unlock()
+		return nil
+	}
+	cfg := b.cfg
+	mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	live, err := session.PrepareLive(ctx, cfg)
+	cancel()
+	if err != nil {
+		return err
+	}
+	if live == nil {
+		return errors.New("mobile: sesión live vacía")
+	}
+	eng := core.NewEngine(live.Socket, core.DefaultOptions())
+	if err := eng.SetServerTotal(live.ServerTotal); err != nil {
+		_ = live.Socket.Close()
+		return err
+	}
+	if err := eng.Start(); err != nil {
+		_ = live.Socket.Close()
+		return err
+	}
+	engCtx, engCancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- eng.Run(engCtx) }()
+
+	mu.Lock()
+	if b.live != nil || b.eng != nil {
+		mu.Unlock()
+		engCancel()
+		<-done
+		_ = live.Socket.Close()
+		return nil
+	}
+	b.live = live
+	b.eng = eng
+	b.engCancel = engCancel
+	b.engDone = done
+	b.hasUser = true
+	b.user = live.User
+	b.lastTotal = int64(live.User.TotalClickCount)
+	b.reloadLocalSpriteLocked()
+	mu.Unlock()
+	return nil
+}
+
+func StopLive() error {
+	mu.Lock()
+	if !b.inited {
+		mu.Unlock()
+		return nil
+	}
+	eng := b.eng
+	cancel := b.engCancel
+	done := b.engDone
+	live := b.live
+	b.eng = nil
+	b.engCancel = nil
+	b.engDone = nil
+	b.live = nil
+	mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(8 * time.Second):
+		}
+	}
+	if eng != nil {
+		stats := eng.Stats()
+		mu.Lock()
+		b.lastTotal = stats.LocalTotal
+		mu.Unlock()
+	}
+	if live != nil {
+		_ = live.Socket.Close()
+	}
+	return nil
+}
+
+func OnTaps(n int32) error {
+	if n <= 0 {
+		return errors.New("mobile: n debe ser > 0")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !b.inited {
+		return errors.New("mobile: llama a Init primero")
+	}
+	if b.eng == nil {
+		return errors.New("mobile: live no iniciado; conecta el overlay tras el login")
+	}
+	if err := b.eng.AddLocalTaps(int64(n)); err != nil {
+		return err
+	}
+	if b.pet != nil {
+		b.pet.TriggerTap(0)
+	}
+	b.lastFrame = time.Now()
+	return nil
+}
+
+func SetScaleFactor(sf float64) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if !b.inited {
+		return errors.New("mobile: llama a Init primero")
+	}
+	if math.IsNaN(sf) || math.IsInf(sf, 0) {
+		return errors.New("mobile: escala inválida")
+	}
+	sf = pet.ClampScaleFactor(sf)
+	b.cfg.ScaleFactor = sf
+	if b.pet != nil {
+		b.pet.SetScaleFactor(sf)
+	}
+	return config.Save(b.cfg)
+}
+
+func RenderPet() (Frame, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if !b.inited {
+		return Frame{}, errors.New("mobile: llama a Init primero")
+	}
+	now := time.Now()
+	dt := now.Sub(b.lastFrame)
+	if dt < 0 {
+		dt = 0
+	}
+	if dt > 250*time.Millisecond {
+		dt = 250 * time.Millisecond
+	}
+	b.lastFrame = now
+	var st pet.State
+	if b.pet != nil {
+		st = b.pet.Step(dt)
+	}
+	var (
+		total  int64
+		status = badgeSynced
+	)
+	if b.eng != nil {
+		stats := b.eng.Stats()
+		total = stats.LocalTotal
+		if stats.LastError != "" {
+			status = badgeError
+		} else if stats.Pending > 0 {
+			status = badgePending
+		}
+	} else {
+		total = b.lastTotal
+	}
+	if b.sprite == nil {
+		return Frame{}, errors.New("mobile: sprite no inicializado")
+	}
+	return renderPetFrame(b.sprite, b.cfg.ScaleFactor, st, total, status), nil
+}
+
+func (b *bridge) reloadLocalSpriteLocked() {
+	img, src, err := b.loadLocalSpriteLocked()
+	if err != nil {
+		b.sprite = proceduralSprite()
+		b.spriteSrc = "procedural"
+		return
+	}
+	b.sprite = img
+	b.spriteSrc = src
+}
+
+func (b *bridge) loadLocalSpriteLocked() (*image.NRGBA, string, error) {
+	base, err := b.cfg.AssetsDirPath()
+	if err != nil {
+		return nil, "", err
+	}
+	store, err := assetcache.New(assetcache.Config{BaseDir: base})
+	if err != nil {
+		return nil, "", err
+	}
+	var (
+		asset assetcache.Asset
+		found bool
+	)
+	if b.hasUser {
+		for _, id := range extractAssetIDs(b.user.Character) {
+			entry, ok := store.Lookup(assetcache.KindCharacter, id)
+			if !ok {
+				continue
+			}
+			for _, rawURL := range assetcache.EntryURLs(entry) {
+				if a, err := store.ResolveLocal(rawURL); err == nil {
+					asset = a
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+	}
+	if !found {
+		if _, a, _, ok := store.LocalCharacter(); ok {
+			asset = a
+			found = true
+		}
+	}
+	if !found {
+		return nil, "", errors.New("no hay PNG de personaje en caché local")
+	}
+	return decodeSpriteAsset(asset)
+}
+
+func decodeSpriteAsset(asset assetcache.Asset) (*image.NRGBA, string, error) {
+	f, err := os.Open(asset.Path)
+	if err != nil {
+		return nil, "", err
+	}
+	defer f.Close()
+	img, _, err := image.Decode(f)
+	if err != nil {
+		return nil, "", fmt.Errorf("PNG %s: %w", asset.RelPath, err)
+	}
+	nrgba := toNRGBA(img)
+	cropped := cropNRGBA(nrgba, maxInt(4, minInt(nrgba.Bounds().Dx(), nrgba.Bounds().Dy())/80))
+	return cropped, fmt.Sprintf("%s %s", asset.Source, filepath.Base(asset.RelPath)), nil
+}
+
+func toNRGBA(src image.Image) *image.NRGBA {
+	if n, ok := src.(*image.NRGBA); ok {
+		return n
+	}
+	bd := src.Bounds()
+	dst := image.NewNRGBA(image.Rect(0, 0, bd.Dx(), bd.Dy()))
+	draw.Draw(dst, dst.Bounds(), src, bd.Min, draw.Src)
+	return dst
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func userInfo(u api.User) UserInfo {
+	charID := firstAssetID(u.Character)
+	accID := firstAssetID(u.Accessory)
+	emoteID := firstAssetID(u.Emote)
+	return UserInfo{
+		UserId:      int64(u.ID),
+		Cuid:        u.CUID,
+		Nickname:    u.Nickname,
+		Total:       int64(u.TotalClickCount),
+		CharacterId: charID,
+		AccessoryId: accID,
+		EmoteId:     emoteID,
+	}
+}
+
+func extractAssetIDs(raw json.RawMessage) []string {
+	var v any
+	if len(strings.TrimSpace(string(raw))) == 0 || json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	var walk func(any)
+	walk = func(x any) {
+		switch t := x.(type) {
+		case float64:
+			if t > 0 {
+				id := strconv.FormatInt(int64(t), 10)
+				if !seen[id] {
+					seen[id] = true
+					out = append(out, id)
+				}
+			}
+		case string:
+			id := strings.TrimSpace(t)
+			if id != "" && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		case map[string]any:
+			for _, k := range []string{"id", "character_id", "accessory_id", "emote_id"} {
+				if val, ok := t[k]; ok {
+					walk(val)
+					return
+				}
+			}
+		case []any:
+			for _, item := range t {
+				walk(item)
+			}
+		}
+	}
+	walk(v)
+	return out
+}
+
+func firstAssetID(raw json.RawMessage) string {
+	ids := extractAssetIDs(raw)
+	if len(ids) == 0 {
+		return ""
+	}
+	return ids[0]
+}
+
+func loginPendingPath(cfg config.Config) (string, error) {
+	dir, err := cfg.DataDirPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, webLoginPendingFile), nil
+}
+
+func saveLoginPending(cfg config.Config, state string) error {
+	path, err := loginPendingPath(cfg)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(webLoginPending{
+		State:      state,
+		ExpireAtMs: time.Now().Add(webLoginPendingTTL).UnixMilli(),
+	})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+func loadLoginPending(cfg config.Config) (webLoginPending, error) {
+	path, err := loginPendingPath(cfg)
+	if err != nil {
+		return webLoginPending{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return webLoginPending{}, errors.New("login web: no hay state pendiente; inicia el login primero")
+		}
+		return webLoginPending{}, err
+	}
+	var p webLoginPending
+	if err := json.Unmarshal(data, &p); err != nil {
+		return webLoginPending{}, errors.New("login web: state pendiente corrupto")
+	}
+	if strings.TrimSpace(p.State) == "" {
+		return webLoginPending{}, errors.New("login web: state pendiente vacío")
+	}
+	if p.ExpireAtMs <= 0 || time.Now().UnixMilli() > p.ExpireAtMs {
+		return webLoginPending{}, errors.New("login web: state pendiente expirado; inicia el login de nuevo")
+	}
+	return p, nil
+}
+
+func clearLoginPending(cfg config.Config) error {
+	path, err := loginPendingPath(cfg)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
