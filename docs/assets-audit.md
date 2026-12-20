@@ -297,7 +297,33 @@ es un compositor de capas PNG estáticas animado por CSS/JS.
   asset_id, rarity_type}`; el cliente descuenta `click_consume` y reproduce
   la animación CSS/PNG local, con cooldown visual por reloj de servidor.
 
-### 9.4 Fuentes `.woff2` empaquetadas (12 archivos, 58 334 176 B)
+### 9.4 Hallazgos finos de render y cofres (Bloque B)
+
+- **Posesión y favoritos**: `quantity > 0` indica propiedad (la UI marca
+  `unowned`/bloqueado en caso contrario); `is_collect` es sólo favorito
+  (`/api/frontend/assets/favorites` y `/favorites/cancel`). No usar
+  `is_collect` para bloquear el equipamiento.
+- **Cofres**: no hay listado remoto; `left_treasure_chest` y
+  `right_treasure_chest` de `user/me` son epoch ms y se comparan con
+  `server_time` de `activity-config` (`max(0, ts - server_time)`). Tras abrir,
+  el bundle fija además un cooldown visual local de 30 min
+  (`Or = 30*6e4` desde `performance.now()`); la plantilla local usa 5 s
+  (`Us() + 5e3`). Documentar ambos; sólo `POST /api/frontend/chests/open` es
+  escritura real y nunca debe probarse contra el servidor real.
+- **Compositor**: un único lienzo offscreen alineado a la base nativa del pet
+  (560×560) compone cuerpo/cabeza/accesorio con `z-index` 2/2/3 y offsets de
+  skin; las capas de resoluciones mixtas se escalan relativamente al lienzo.
+  El LRU cachea el bitmap compuesto por frame lógico (idle/press/acciones) y
+  la deformación física (encogimiento, offsets, rotación, zoom) se aplica al
+  conjunto al dibujar. `ResolutionMode` `"native"` (100 %) / `"half"` (50 %)
+  cambia sólo la resolución del compuesto; `ScaleFactor` sigue siendo zoom
+  visual continuo.
+- **Animación**: acciones independientes de cuerpo (`body1..3`) y cabeza
+  (`head1..2`); cuerpo 2/3 (izquierda/derecha) durante 220 ms y vuelta a 1;
+  parpadeo de cabeza 2 durante 250 ms cada 5000 ms; sin interpolación de
+  fotogramas. Accesorio estático en z=3.
+
+### 9.5 Fuentes `.woff2` empaquetadas (12 archivos, 58 334 176 B)
 
 Las 12 fuentes se extrajeron del `.exe` a caché local fuera del repo
 (`~/.cache/wuwa-audit/assets/assets/`). Son WOFF2 (cabecera `wOF2`, Brotli +
@@ -336,7 +362,7 @@ tablas; algunas con transformación `glyf/loca` de WOFF2 y otras con `CFF `):
   Bloque C si se implementa el decodificador WOFF2→TTF en Go puro o se
   mantiene fallback.
 
-### 9.5 Plan de Bloques B y C (resumen)
+### 9.6 Plan de Bloques B y C (resumen)
 
 - **Bloque B (Go puro)**:
   - `internal/api` / `internal/core`: `80013` como rechazo silencioso sin

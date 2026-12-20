@@ -6,6 +6,7 @@ package pet
 
 import (
 	"math"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -25,6 +26,12 @@ const (
 	maxSubstep = 2 * time.Millisecond
 	// maxStep evita saltos gigantes tras suspender la app.
 	maxStep = 250 * time.Millisecond
+	// BodyActionDuration y HeadBlinkDuration replican los 220 ms de acción de
+	// cuerpo (Sc/Mc/Pc) y los 250 ms de parpadeo de cabeza (la/interval).
+	BodyActionDuration = 220 * time.Millisecond
+	HeadBlinkDuration  = 250 * time.Millisecond
+	// HeadBlinkInterval replica setInterval(..., 5000) del parpadeo de cabeza.
+	HeadBlinkInterval = 5 * time.Second
 )
 
 // Constantes del muelle amortiguado (unidades 1/s y 1/s²).
@@ -74,6 +81,15 @@ type State struct {
 	Taps         int
 	SinceTapMs   int64
 	Active       bool
+	// BodyAction y HeadAction son las acciones reales de capa (1..3 y 1..2).
+	BodyAction int
+	HeadAction int
+}
+
+// FrameKey identifica la combinación lógica de capas/acciones del frame actual
+// (para cachear el bitmap compuesto por frame).
+func (s State) FrameKey() string {
+	return "body" + strconv.Itoa(s.BodyAction) + "-head" + strconv.Itoa(s.HeadAction)
 }
 
 // Pet mantiene el estado de la animación y avanza la física con Step.
@@ -91,6 +107,12 @@ type Pet struct {
 	taps             int
 	sinceTap         time.Duration
 	active           bool
+
+	bodyAction  int
+	headAction  int
+	bodyResetIn time.Duration
+	headBlinkIn time.Duration
+	nextBlinkIn time.Duration
 }
 
 // New crea un Pet en reposo con la escala acotada y frames válidos.
@@ -100,10 +122,13 @@ func New(cfg Config) *Pet {
 		frames = 2
 	}
 	return &Pet{
-		scale:  ClampScaleFactor(cfg.ScaleFactor),
-		frames: frames,
-		scaleX: 1,
-		scaleY: 1,
+		scale:       ClampScaleFactor(cfg.ScaleFactor),
+		frames:      frames,
+		scaleX:      1,
+		scaleY:      1,
+		bodyAction:  1,
+		headAction:  1,
+		nextBlinkIn: HeadBlinkInterval,
 	}
 }
 
@@ -143,6 +168,36 @@ func (p *Pet) TriggerTap(n int) {
 	p.vRot += 2.4 * sign
 	p.vScaleX -= 0.8
 	p.vScaleY -= 1.6
+	// Alternancia real de acciones de cuerpo: 2 (izquierda) / 3 (derecha).
+	if (n-1)%2 == 0 {
+		p.bodyAction = 2
+	} else {
+		p.bodyAction = 3
+	}
+	p.bodyResetIn = BodyActionDuration
+}
+
+// TriggerDock fija la acción de cuerpo de la dirección indicada ("left"→2,
+// "right"→3) durante 220 ms y vuelve a 1, como Sc/Mc/Pc del bundle.
+func (p *Pet) TriggerDock(side string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if side == "right" {
+		p.bodyAction = 3
+	} else {
+		p.bodyAction = 2
+	}
+	p.bodyResetIn = BodyActionDuration
+}
+
+// ResetActions devuelve cuerpo y cabeza a la acción 1 (idle) de inmediato.
+func (p *Pet) ResetActions() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.bodyAction = 1
+	p.headAction = 1
+	p.bodyResetIn = 0
+	p.headBlinkIn = 0
 }
 
 // Step avanza dt (tiempo real transcurrido) y devuelve el nuevo estado.
@@ -152,6 +207,9 @@ func (p *Pet) Step(dt time.Duration) State {
 	defer p.mu.Unlock()
 	if dt > maxStep {
 		dt = maxStep
+	}
+	if dt > 0 {
+		p.advanceActions(dt)
 	}
 	for dt > 0 {
 		h := maxSubstep
@@ -164,6 +222,29 @@ func (p *Pet) Step(dt time.Duration) State {
 	}
 	p.settleIfResting()
 	return p.stateLocked()
+}
+
+func (p *Pet) advanceActions(dt time.Duration) {
+	if p.bodyResetIn > 0 {
+		p.bodyResetIn -= dt
+		if p.bodyResetIn <= 0 {
+			p.bodyResetIn = 0
+			p.bodyAction = 1
+		}
+	}
+	if p.headBlinkIn > 0 {
+		p.headBlinkIn -= dt
+		if p.headBlinkIn <= 0 {
+			p.headBlinkIn = 0
+			p.headAction = 1
+		}
+	}
+	p.nextBlinkIn -= dt
+	for p.nextBlinkIn <= 0 {
+		p.headAction = 2
+		p.headBlinkIn = HeadBlinkDuration
+		p.nextBlinkIn += HeadBlinkInterval
+	}
 }
 
 // State devuelve la instantánea actual sin avanzar la física.
@@ -234,6 +315,8 @@ func (p *Pet) stateLocked() State {
 		Taps:         p.taps,
 		SinceTapMs:   p.sinceTap.Milliseconds(),
 		Active:       p.active,
+		BodyAction:   p.bodyAction,
+		HeadAction:   p.headAction,
 	}
 }
 

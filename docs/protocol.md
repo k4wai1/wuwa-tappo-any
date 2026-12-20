@@ -516,3 +516,59 @@ Detalles de normalización y reglas de UI verificados:
     si es viable.
   - Toque global opcional: `ACTION_OUTSIDE` sin root y modo root reutilizando
     `internal/input` (`evdev`), manteniendo solo detección de actividad.
+
+### 9.5 Hallazgos finos de gameplay (Bloque B)
+
+- **Posesión vs favorito (`is_collect`)**: la posesión de un ítem de
+  `bags/list` se determina por `quantity > 0` (equivale a `unowned`/estado
+  bloqueado en la UI: `locked = quantity <= 0`). `is_collect` **no** es
+  propiedad ni desbloqueo: es el marcador de favorito que alternan
+  `POST /api/frontend/assets/favorites` y
+  `POST /api/frontend/assets/favorites/cancel` con `{asset_id}`. Orden de la
+  UI: `is_collect` descendente y luego rareza `epic, rare, uncommon, common`;
+  nunca usar `is_collect` para decidir si se puede equipar.
+- **Normalización de `bags/list`**: `rarity` a minúsculas; `role_id` a string
+  (`"0"` si viene vacío = universal); `asset_id`/`quantity` numéricos
+  tolerantes a string. Equipar personaje/skin, accesorio y emotes se hace en
+  un solo `PUT /api/frontend/user/me/appearance` con
+  `{character_asset_id, accessory_asset_id, emote_asset_ids}`; desequipar
+  accesorio envía `accessory_asset_id: 0`. Error de negocio por ítem no
+  poseído: `50006` ("You don't own this collectible yet").
+- **Cofres — contrato explícito**: no existe endpoint para listar cofres. El
+  estado local sale de `user/me` (`left_treasure_chest`,
+  `right_treasure_chest`, epoch ms) y del reloj de servidor de
+  `activity-config` (`server_time`); el restante es
+  `max(0, treasure_chest - server_time)`. La única operación HTTP es
+  `POST /api/frontend/chests/open` con `{place, click_num}` (`place`:
+  `"left"`/`"right"`; `click_num` = total acumulado). Validaciones locales
+  antes/después de responder: `click_consume` debe ser finito y `> 0`
+  (`click_consume_invalid`), `totalClickCount >= click_consume`
+  (`click_not_enough`) y `asset_name`/`asset_type` no vacíos
+  (`asset_missing`). Respuesta de éxito:
+  `{click_consume, asset_name, asset_type, asset_id, rarity_type}`. Códigos
+  de negocio: `70004` sin cofres (`no_chest`), `70005` clicks restantes
+  insuficientes (`click_not_enough`), `70006` cooldown (`cooldown`).
+  **Prohibido** invocar `OpenChest` contra el servidor real en tests.
+- **Cooldown visual de cofres**: `wh(place)` fija un cooldown local de
+  `Or = 30 * 6e4` ms (30 min) desde `performance.now()`; la plantilla local
+  `v0(e)` usa `left/right_next_time = Us() + 5e3` (5 s). Son dos relojes
+  distintos del bundle, no asumir equivalencia: exponer ambos como
+  `VisualCooldownMs = 30 min` y el estado de servidor (`treasure_chest` vs
+  `server_time`).
+- **Acciones de render (bundle)**: capas `body` (`body1..3`) y `head`
+  (`head1..2`) con acciones independientes; `normalizeCharacterLayerAction`:
+  body `2→2`, `3→3`, resto `1`; head sólo `2→2`, resto `1`. `Sc("left")=2`,
+  `Sc("right")=3`; `Mc`/`Pc`/`Ic` fijan esa acción de cuerpo y la devuelven a
+  `1` a los **220 ms**. Parpadeo de cabeza: `setInterval(..., 5000)` fija
+  cabeza `2` y vuelve a `1` a los **250 ms**. `dm()` reparte `faceAction`
+  `2`/`1`. No hay interpolación: el PNG cambia de forma discreta y el
+  movimiento es física/CSS. Apilado DOM: cuerpo `z=2`, cabeza `z=2`,
+  accesorio `z=3` (estático, sin acción).
+- **Compositor y resolución**: lienzo offscreen único alineado al tamaño base
+  del pet (PNG nativo 560×560), capas escaladas de forma relativa aunque sus
+  resoluciones sean mixtas, offsets de la skin (`offset_x/offset_y`) aplicados
+  al accesorio. El bitmap compuesto se cachea por frame lógico en LRU
+  (`idle`/`press`/acciones) y la deformación física se aplica siempre al
+  conjunto. `ResolutionMode` (`"native"` 100 %, `"half"` 50 %) sólo afecta a
+  la resolución del bitmap compuesto; `ScaleFactor` (0.25–2.0) es el zoom
+  visual continuo y no debe confundirse con el modo de resolución.

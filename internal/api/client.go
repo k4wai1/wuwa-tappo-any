@@ -179,20 +179,22 @@ type PlayerQuery struct {
 
 // User es el `data` de GET /api/frontend/user/me.
 type User struct {
-	ID                FlexInt64       `json:"id"`
-	CUID              string          `json:"cuid"`
-	PUID              string          `json:"puid,omitempty"`
-	PlayerID          FlexInt64       `json:"player_id,omitempty"`
-	ServerID          string          `json:"server_id,omitempty"`
-	Nickname          string          `json:"nickname"`
-	PlayerType        int             `json:"player_type"`
-	TotalClickCount   FlexInt64       `json:"total_click_count"`
-	TotalClickConsume FlexInt64       `json:"total_click_consume"`
-	RoomNo            string          `json:"room_no"`
-	RoleID            json.RawMessage `json:"role_id,omitempty"`
-	Character         json.RawMessage `json:"character,omitempty"`
-	Accessory         json.RawMessage `json:"accessory,omitempty"`
-	Emote             json.RawMessage `json:"emote,omitempty"`
+	ID                 FlexInt64       `json:"id"`
+	CUID               string          `json:"cuid"`
+	PUID               string          `json:"puid,omitempty"`
+	PlayerID           FlexInt64       `json:"player_id,omitempty"`
+	ServerID           string          `json:"server_id,omitempty"`
+	Nickname           string          `json:"nickname"`
+	PlayerType         int             `json:"player_type"`
+	TotalClickCount    FlexInt64       `json:"total_click_count"`
+	TotalClickConsume  FlexInt64       `json:"total_click_consume"`
+	RoomNo             string          `json:"room_no"`
+	RoleID             json.RawMessage `json:"role_id,omitempty"`
+	Character          json.RawMessage `json:"character,omitempty"`
+	Accessory          json.RawMessage `json:"accessory,omitempty"`
+	Emote              json.RawMessage `json:"emote,omitempty"`
+	LeftTreasureChest  FlexInt64       `json:"left_treasure_chest,omitempty"`
+	RightTreasureChest FlexInt64       `json:"right_treasure_chest,omitempty"`
 }
 
 // LogoutRequest es el cuerpo de POST /api/frontend/user/logout.

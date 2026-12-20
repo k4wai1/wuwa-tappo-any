@@ -49,6 +49,10 @@ type Status struct {
 	SurfaceHeight int32
 	PetActive     bool
 	AssetsDir     string
+	// ResolutionMode es "native" o "half" para el bitmap compuesto.
+	ResolutionMode string
+	// CooldownRemainingMs es el restante del cooldown de sync (80013, ~30 s).
+	CooldownRemainingMs int64
 }
 
 type UserInfo struct {
@@ -112,6 +116,11 @@ type bridge struct {
 	pet       *pet.Pet
 	lastFrame time.Time
 	lastTotal int64
+
+	resolutionMode    pet.ResolutionMode
+	compositeCache    *pet.Cache
+	compositeRevision int64
+	lastCompositeKey  string
 
 	hasUser bool
 	user    api.User
@@ -186,6 +195,9 @@ func Init(dataDir, cacheDir string) error {
 		spriteSrc: "procedural",
 		pet:       p,
 		lastFrame: time.Now(),
+
+		resolutionMode: pet.ResolutionNative,
+		compositeCache: pet.NewCache(64, 64<<20),
 	}
 	b.reloadLocalSpriteLocked()
 	mu.Unlock()
@@ -311,6 +323,7 @@ func SyncStatus() *Status {
 		st.Pending = stats.Pending
 		st.SyncedReports = stats.SyncedReports
 		st.LastError = stats.LastError
+		st.CooldownRemainingMs = stats.CooldownRemainingMs
 	} else {
 		st.LocalTotal = b.lastTotal
 		st.ServerTotal = b.lastTotal
@@ -318,6 +331,11 @@ func SyncStatus() *Status {
 	st.Live = b.live != nil
 	if b.pet != nil {
 		st.PetActive = b.pet.State().Active
+	}
+	if b.resolutionMode == "" {
+		st.ResolutionMode = string(pet.ResolutionNative)
+	} else {
+		st.ResolutionMode = b.resolutionMode.String()
 	}
 	W, H := frameLayout(b.sprite, b.cfg.ScaleFactor)
 	st.SurfaceWidth = int32(W)
@@ -681,6 +699,19 @@ func RenderPet() (*Frame, error) {
 	if b.sprite == nil {
 		return nil, errors.New("mobile: sprite no inicializado")
 	}
+	// Con assets reales en catálogo, RenderPet muestra el frame compuesto por
+	// capas/acciones (cuerpo+cabeza+accesorio) deformado como conjunto; así el
+	// sprite deja de quedar fijo en una sola PNG. El fallback mantiene la
+	// compatibilidad con el sprite procedural/recortado.
+	if b.compositeCache != nil && b.hasUser {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		comp, meta, err := b.compositeForStateLocked(ctx, st)
+		cancel()
+		if err == nil && meta.real {
+			f := renderPetFrame(comp, b.cfg.ScaleFactor, st, total, status)
+			return &f, nil
+		}
+	}
 	f := renderPetFrame(b.sprite, b.cfg.ScaleFactor, st, total, status)
 	return &f, nil
 }
@@ -818,7 +849,7 @@ func extractAssetIDs(raw json.RawMessage) []string {
 				out = append(out, id)
 			}
 		case map[string]any:
-			for _, k := range []string{"id", "character_id", "accessory_id", "emote_id"} {
+			for _, k := range []string{"id", "character_id", "accessory_id", "emote_id", "asset_id"} {
 				if val, ok := t[k]; ok {
 					walk(val)
 					return

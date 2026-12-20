@@ -148,6 +148,9 @@ type Stats struct {
 	LastSync      time.Time
 	LastError     string
 	SyncedReports int64
+	// CooldownRemainingMs es el tiempo restante del cooldown de 80013 (~30 s)
+	// o 0 si no hay cooldown activo para la revisión actual.
+	CooldownRemainingMs int64
 }
 
 // Engine acumula taps locales y sincroniza el total absoluto.
@@ -166,7 +169,11 @@ type Engine struct {
 	lastSync time.Time
 	lastErr  error
 	reports  int64
-	notify   chan struct{}
+
+	cooldownUntil time.Time
+	cooldownEpoch uint64
+
+	notify chan struct{}
 }
 
 // NewEngine crea un motor en estado Idle con las opciones indicadas.
@@ -284,6 +291,11 @@ func (e *Engine) Stats() Stats {
 	if e.lastErr != nil {
 		s.LastError = e.lastErr.Error()
 	}
+	if !e.cooldownUntil.IsZero() && e.cooldownEpoch == e.epoch {
+		if rem := time.Until(e.cooldownUntil); rem > 0 {
+			s.CooldownRemainingMs = rem.Milliseconds()
+		}
+	}
 	return s
 }
 
@@ -336,12 +348,16 @@ func (e *Engine) Flush(ctx context.Context) (int64, error) {
 		}
 		e.lastErr = nil
 		e.reports++
+		e.cooldownUntil = time.Time{}
+		e.cooldownEpoch = 0
 		return sentNum, nil
 	}
 	if IsAckCooldownCode(code) {
 		// 80013 es rechazo silencioso por frecuencia: no toca total ni
 		// pendientes; Run difiere el reintento Cooldown.
 		e.lastErr = nil
+		e.cooldownUntil = time.Now().Add(e.opts.Cooldown)
+		e.cooldownEpoch = epoch
 		return 0, fmt.Errorf("%w: code %d", ErrAckCooldown, code)
 	}
 	if IsSessionInvalidCode(code) {

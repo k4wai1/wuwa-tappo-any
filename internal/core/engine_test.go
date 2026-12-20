@@ -405,6 +405,14 @@ func TestAck80013CooldownKeepsPendingSilently(t *testing.T) {
 	if !st.HasAck || st.LastAckCode != 80013 || st.LastError != "" || st.SyncedReports != 0 {
 		t.Fatalf("ACK 80013 debe ser silencioso: %+v", st)
 	}
+	if st.CooldownRemainingMs <= 0 || st.CooldownRemainingMs > 30_000 {
+		t.Fatalf("cooldown restante = %d", st.CooldownRemainingMs)
+	}
+	// Una nueva revisión (nuevo total del servidor) invalida el cooldown.
+	_ = e.SetServerTotal(60)
+	if st := e.Stats(); st.CooldownRemainingMs != 0 {
+		t.Fatalf("cooldown tras nueva revisión = %d", st.CooldownRemainingMs)
+	}
 }
 
 func TestDefaultOptionsRespectServerCooldown(t *testing.T) {
