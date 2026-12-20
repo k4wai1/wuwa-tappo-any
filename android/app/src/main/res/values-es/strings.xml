@@ -63,6 +63,7 @@
     <string name="settings_fps_30">30 FPS</string>
     <string name="settings_fps_60">60 FPS</string>
     <string name="settings_gpu">Render por GPU (experimental)</string>
+    <string name="settings_show_counter">Mostrar contador en la pet</string>
     <string name="settings_touch">Detección de toques</string>
     <string name="settings_touch_pet">Solo pet</string>
     <string name="settings_touch_outside">Toque externo</string>

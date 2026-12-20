@@ -50,6 +50,7 @@ class MainActivity : Activity() {
     private lateinit var fps30: RadioButton
     private lateinit var fps60: RadioButton
     private lateinit var gpuCheck: CheckBox
+    private lateinit var badgeCheck: CheckBox
     private lateinit var touchModeGroup: RadioGroup
     private lateinit var touchPet: RadioButton
     private lateinit var touchOutside: RadioButton
@@ -142,6 +143,7 @@ class MainActivity : Activity() {
         fps30 = findViewById(R.id.fps30)
         fps60 = findViewById(R.id.fps60)
         gpuCheck = findViewById(R.id.gpuCheck)
+        badgeCheck = findViewById(R.id.badgeCheck)
         touchModeGroup = findViewById(R.id.touchModeGroup)
         touchPet = findViewById(R.id.touchPet)
         touchOutside = findViewById(R.id.touchOutside)
@@ -289,6 +291,18 @@ class MainActivity : Activity() {
             }
             saveRenderPrefs(fps, checked)
         }
+        badgeCheck.setOnCheckedChangeListener { _, checked ->
+            if (suppressFps) return@setOnCheckedChangeListener
+            if (!ready) return@setOnCheckedChangeListener
+            io.execute {
+                try {
+                    Mobile.setBadgeVisible(checked)
+                    bumpOverlayRefresh()
+                } catch (_: Throwable) {
+                    runOnUiThread { syncFpsSelection() }
+                }
+            }
+        }
         touchModeGroup.setOnCheckedChangeListener { _, checkedId ->
             if (suppressTouch) return@setOnCheckedChangeListener
             val mode = when (checkedId) {
@@ -360,6 +374,11 @@ class MainActivity : Activity() {
         } catch (_: Throwable) {
             false
         }
+        val badge = try {
+            Mobile.badgeVisible()
+        } catch (_: Throwable) {
+            true
+        }
         suppressFps = true
         when {
             delay <= 17L -> fpsGroup.check(R.id.fps60)
@@ -367,6 +386,7 @@ class MainActivity : Activity() {
             else -> fpsGroup.check(R.id.fpsAuto)
         }
         gpuCheck.isChecked = gpu
+        badgeCheck.isChecked = badge
         suppressFps = false
     }
 

@@ -921,6 +921,24 @@ func SetRenderPrefs(maxFPS int, gpu bool) error {
 	return config.Save(b.cfg)
 }
 
+// SetBadgeVisible muestra u oculta el contador del badge del pet.
+func SetBadgeVisible(visible bool) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if !b.inited {
+		return errors.New("mobile: llama a Init primero")
+	}
+	b.cfg.HideBadge = !visible
+	return config.Save(b.cfg)
+}
+
+// BadgeVisible indica si el contador del badge está activo (por defecto sí).
+func BadgeVisible() bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return !b.cfg.HideBadge
+}
+
 func SetScaleFactor(sf float64) error {
 	mu.Lock()
 	defer mu.Unlock()

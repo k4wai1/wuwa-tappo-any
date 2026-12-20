@@ -216,6 +216,40 @@ func TestSetRenderPrefsPersistsAndValidates(t *testing.T) {
 	}
 }
 
+func TestBadgeVisibilityPersists(t *testing.T) {
+	setupBridge(t)
+	if !BadgeVisible() {
+		t.Fatal("el badge debe verse por defecto")
+	}
+	if err := SetBadgeVisible(false); err != nil {
+		t.Fatal(err)
+	}
+	if BadgeVisible() {
+		t.Fatal("tras ocultarlo no debe verse")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.HideBadge {
+		t.Fatalf("hide_badge no persistió: %+v", cfg)
+	}
+	// El overlay dibuja el badge según este valor real, no según lo esperado.
+	frame, err := RenderComposite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frame.Total < 0 {
+		t.Fatalf("total del frame = %d", frame.Total)
+	}
+	if err := SetBadgeVisible(true); err != nil {
+		t.Fatal(err)
+	}
+	if !BadgeVisible() {
+		t.Fatal("tras mostrarlo debe verse")
+	}
+}
+
 func TestExtractExeMissing(t *testing.T) {
 	setupBridge(t)
 	_, err := ExtractExe(filepath.Join(t.TempDir(), "no-existe.exe"), true)

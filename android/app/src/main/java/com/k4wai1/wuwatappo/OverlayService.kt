@@ -86,6 +86,7 @@ class OverlayService : Service() {
     private var accessPoller: Runnable? = null
     private var chestHintRunnable: Runnable? = null
     private var chestHintReady = false
+    private var badgeVisible = true
     private var appFont: Typeface? = null
     private var minimized = false
     @Volatile
@@ -101,6 +102,12 @@ class OverlayService : Service() {
             KEY_REFRESH_SEQ -> if (!minimized) {
                 hideMenu()
                 petView?.let { applyRenderMode(it) }
+                badgeVisible = try {
+                    Mobile.badgeVisible()
+                } catch (_: Throwable) {
+                    badgeVisible
+                }
+                petView?.setBadgeVisible(badgeVisible)
                 renderPet()
                 refreshChestHint()
             }
@@ -173,6 +180,11 @@ class OverlayService : Service() {
         prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         settingsPrefs = getSharedPreferences(SETTINGS_NAME, Context.MODE_PRIVATE)
         touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        badgeVisible = try {
+            Mobile.badgeVisible()
+        } catch (_: Throwable) {
+            true
+        }
         scaleDetector = ScaleGestureDetector(this, scaleListener)
         gestureDetector = GestureDetector(this, gestureListener)
         touchMode = normalizeTouchMode(settingsPrefs.getString(KEY_TOUCH_MODE, MODE_PET))
@@ -258,6 +270,7 @@ class OverlayService : Service() {
         petView = view
         petParams = params
         view.setChestReady(chestHintReady)
+        view.setBadgeVisible(badgeVisible)
     }
 
     private fun removePetView() {
@@ -1102,6 +1115,7 @@ class OverlayService : Service() {
         private var badgeGap = 0f
         private var badgeBaseline = 0f
         private var chestReady = false
+        private var badgeVisible = true
 
         init {
             setWillNotDraw(false)
@@ -1110,6 +1124,13 @@ class OverlayService : Service() {
         fun setChestReady(ready: Boolean) {
             if (chestReady == ready) return
             chestReady = ready
+            invalidate()
+        }
+
+        fun setBadgeVisible(visible: Boolean) {
+            if (badgeVisible == visible) return
+            badgeVisible = visible
+            requestLayout()
             invalidate()
         }
 
@@ -1146,13 +1167,16 @@ class OverlayService : Service() {
 
         private fun computeBadge() {
             val dm = resources.displayMetrics
-            val ts = (14f * sf * dm.scaledDensity).coerceAtLeast(9f)
+            // Tamaño acotado: legible sin tapar al personaje cuando la escala es alta.
+            val ts = (15f * sf * dm.scaledDensity).coerceIn(10f, 40f)
             textPaint.textSize = ts
-            textPaint.typeface = typeface
-            textPaint.color = Color.rgb(240, 244, 250)
+            textPaint.typeface = typeface?.let {
+                Typeface.create(it, Typeface.BOLD)
+            } ?: Typeface.DEFAULT_BOLD
+            textPaint.color = Color.rgb(255, 248, 230)
             badgeText = if (total < 0L) "0" else total.toString()
             val tw = textPaint.measureText(badgeText)
-            badgePad = ts * 0.55f
+            badgePad = ts * 0.6f
             badgeDotD = ts * 0.55f
             badgeGap = ts * 0.35f
             badgeW = (badgePad + badgeDotD + badgeGap + tw + badgePad).roundToInt()
@@ -1172,8 +1196,23 @@ class OverlayService : Service() {
             val b = bitmap ?: return
             if (bmpW <= 0 || bmpH <= 0 || dispW <= 0 || dispH <= 0) return
             val viewW = width.toFloat()
+            if (badgeVisible) {
+                drawBadge(canvas, viewW)
+            }
+            val petX = (viewW - dispW) / 2f
+            val petY = if (badgeVisible) badgeH.toFloat() else 0f
+            matrix.reset()
+            matrix.postScale(dispW.toFloat() / bmpW, dispH.toFloat() / bmpH)
+            matrix.postTranslate(-dispW / 2f, -dispH / 2f)
+            matrix.postScale(scaleX, scaleY)
+            matrix.postRotate(Math.toDegrees(rotation.toDouble()).toFloat())
+            matrix.postTranslate(petX + dispW / 2f + offX, petY + dispH / 2f + offY)
+            canvas.drawBitmap(b, matrix, bmpPaint)
+        }
+
+        private fun drawBadge(canvas: Canvas, viewW: Float) {
             val badgeLeft = (viewW - badgeW) / 2f
-            bgPaint.color = Color.argb(200, 18, 22, 30)
+            bgPaint.color = Color.argb(190, 24, 28, 36)
             val radius = badgeH / 2f
             canvas.drawRoundRect(
                 badgeLeft,
@@ -1202,16 +1241,6 @@ class OverlayService : Service() {
                 badgeBaseline,
                 textPaint
             )
-
-            val petX = (viewW - dispW) / 2f
-            val petY = badgeH.toFloat()
-            matrix.reset()
-            matrix.postScale(dispW.toFloat() / bmpW, dispH.toFloat() / bmpH)
-            matrix.postTranslate(-dispW / 2f, -dispH / 2f)
-            matrix.postScale(scaleX, scaleY)
-            matrix.postRotate(Math.toDegrees(rotation.toDouble()).toFloat())
-            matrix.postTranslate(petX + dispW / 2f + offX, petY + dispH / 2f + offY)
-            canvas.drawBitmap(b, matrix, bmpPaint)
         }
     }
 
