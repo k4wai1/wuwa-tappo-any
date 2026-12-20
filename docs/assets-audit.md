@@ -362,6 +362,42 @@ tablas; algunas con transformación `glyf/loca` de WOFF2 y otras con `CFF `):
   Bloque C si se implementa el decodificador WOFF2→TTF en Go puro o se
   mantiene fallback.
 
+### 9.5b Subconjunto latino ES/EN implementado (`internal/fontsubset`)
+
+- **Fuente usada para ES/EN**: `.locale-en,.locale-fr,.locale-de,.locale-es,
+  .locale-pt` del CSS asignan `--font-main: "GenSenRounded-M"` y
+  `--font-bold: "GenSenRounded-B"`. Se usa `GenSenRounded-M` (Regular).
+  - Familia: `GenSenRounded TW M` (`GenSenRoundedTW-M`), versión 1.501.
+  - Formato WOFF2: sabor TrueType `0x00010000`, `glyf`/`loca` WOFF2 transform
+    v0, 15 tablas, 33 955 glifos, `unitsPerEm` 1000.
+  - Licencia declarada en la propia fuente (`name` ID 13/14): SIL Open Font
+    License 1.1 (OFL). No se copia la fuente al repo: se transforma en
+    tiempo de ejecución desde el archivo aportado por el usuario.
+  - Sin `fpgm`/`prep`/`cvt ` y 0 glifos con instrucciones: quitar el hinting
+    en el subconjunto no pierde nada.
+- **Implementación Go pura** (`internal/fontsubset`):
+  - Descompresión Brotli (`andybalholm/brotli`) y directorio WOFF2 con
+    `Base128` y tags conocidos.
+  - Reconstrucción del transform `glyf`/`loca` (sub-streams `nContour`,
+    `nPoints` 255UInt16, flags de triplete, instrucciones, bbox y overlap
+    bitmap) y escritura de `glyf`/`loca` estándar con `indexFormat` de la
+    cabecera.
+  - Subsetting: se conservan sólo los glifos mapeados por `cmap` (formatos 4
+    y 12) para ES/EN (`LatinRunes`: ASCII imprimible, `¡¿áéíóúüñ` y
+    mayúsculas, `·×✓—…°€`), los compuestos se expanden a contornos simples y
+    se reempaqueta un sfnt con `cmap`, `glyf`, `head`, `hhea`, `hmtx`, `loca`,
+    `maxp`, `name`, `OS/2` y `post` 3.0 (sin hinting).
+  - Resultado real con `GenSenRounded-M`: **16 336 B** (6 306 744 B WOFF2),
+    119 glifos, 118/118 runes ES/EN/UI presentes; validado con fontTools
+    (bbox coherente en todos los glifos, `loca` larga, `post` 3.0).
+- **Integración**: `extract-assets -extract-latin-font` genera
+  `<assetsDir>/fonts/app-font.ttf`; combinado con `-skip-fonts` convierte el
+  `.woff2` latino al vuelo desde el stream (no se guarda ningún `.woff2`) y
+  omite el resto de fuentes. `mobile.FontPath()` devuelve la ruta si existe o
+  `""` para que Android use la fuente del sistema. `Fonts.kt` ya busca
+  `.ttf` en `filesDir`/`cacheDir` con fallback.
+
+
 ### 9.6 Plan de Bloques B y C (resumen)
 
 - **Bloque B (Go puro)**:

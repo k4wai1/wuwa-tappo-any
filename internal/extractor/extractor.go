@@ -16,6 +16,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/k4wai1/wuwa-tappo-any/internal/fontsubset"
 )
 
 const (
@@ -206,6 +208,9 @@ type Pipeline struct {
 	Decoder   BrotliDecoder
 	Sink      AssetSink
 	SkipFonts bool
+	// KeepFont, si no es nil, exime ciertos .woff2 del SkipFonts para que el
+	// sink los procese (p. ej. convertirlos al vuelo en app-font.ttf).
+	KeepFont func(relPath string) bool
 	// SkippedFonts y SkippedBytes acumulan los .woff2 omitidos por SkipFonts.
 	SkippedFonts int
 	SkippedBytes int64
@@ -231,7 +236,8 @@ func (p *Pipeline) Run(ctx context.Context) (int, error) {
 		if err := ctx.Err(); err != nil {
 			return written, err
 		}
-		if p.SkipFonts && isSkippedFontPath(asset.Path) {
+		if p.SkipFonts && isSkippedFontPath(asset.Path) &&
+			(p.KeepFont == nil || !p.KeepFont(asset.Path)) {
 			size := int64(len(asset.Data))
 			if asset.Compressed && p.Decoder != nil {
 				if decoded, decErr := p.Decoder.Decode(asset.Data); decErr == nil {
@@ -305,6 +311,12 @@ type Extractor struct {
 	Decoder BrotliDecoder
 	// SkipFonts omite los assets .woff2 (fuentes pesadas) al extraer.
 	SkipFonts bool
+	// LatinFont genera app-font.ttf (subconjunto ES/EN) a partir del .woff2
+	// principal del locale ES/EN. Se escribe en assetsDir/fonts.
+	LatinFont bool
+	// LatinFontSources, si no está vacío, limita los .woff2 candidatos a esos
+	// nombres (en orden de preferencia) en lugar de la lista por defecto.
+	LatinFontSources []string
 }
 
 // Result resume una extracción.
@@ -316,6 +328,12 @@ type Result struct {
 	SkippedBytes int64
 	ManifestPath string
 	Warnings     []string
+	// LatinFontPath es la ruta de app-font.ttf si LatinFont se generó.
+	LatinFontPath string
+	// LatinFontBytes es el tamaño del .ttf generado.
+	LatinFontBytes int64
+	// LatinFontSource es el .woff2 del que salió el subconjunto.
+	LatinFontSource string
 }
 
 // Extract valida el archivo aportado, advierte si el hash difiere de los
@@ -352,7 +370,21 @@ func (e *Extractor) Extract(ctx context.Context, installerPath, assetsDir string
 		dec = e.Decoder
 	}
 	sink := &manifestSink{dir: DirSink{Root: assetsDir}}
-	pipe := &Pipeline{Source: src, Decoder: dec, Sink: sink, SkipFonts: e != nil && e.SkipFonts}
+	var sinkIface AssetSink = sink
+	var latinSink *latinFontSink
+	var keepFont func(string) bool
+	if e != nil && e.LatinFont && e.SkipFonts {
+		// Con -skip-fonts no se guardan los .woff2, así que el latino se
+		// convierte al vuelo desde el stream en lugar de leerse de disco.
+		sources := e.LatinFontSources
+		if len(sources) == 0 {
+			sources = fontsubset.DefaultWoff2Candidates
+		}
+		latinSink = &latinFontSink{AssetSink: sink, sources: sources}
+		sinkIface = latinSink
+		keepFont = func(relPath string) bool { return isLatinCandidate(relPath, sources) }
+	}
+	pipe := &Pipeline{Source: src, Decoder: dec, Sink: sinkIface, SkipFonts: e != nil && e.SkipFonts, KeepFont: keepFont}
 	n, runErr := pipe.Run(ctx)
 	res.Assets = n
 	res.TotalBytes = sink.bytes
@@ -368,6 +400,18 @@ func (e *Extractor) Extract(ctx context.Context, installerPath, assetsDir string
 	}
 	if n == 0 {
 		return res, errors.New("extractor: no se extrajo ningún asset")
+	}
+	if latinSink != nil {
+		latinSink.finish(&res)
+	} else if e != nil && e.LatinFont {
+		path, size, source, err := buildLatinFont(assetsDir, e.LatinFontSources)
+		if err != nil {
+			res.Warnings = append(res.Warnings, "fuente latina no generada: "+err.Error())
+		} else {
+			res.LatinFontPath = path
+			res.LatinFontBytes = size
+			res.LatinFontSource = source
+		}
 	}
 	if err := sink.write(ctx, v.Version); err != nil {
 		return res, err

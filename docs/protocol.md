@@ -614,7 +614,10 @@ Detalles de normalización y reglas de UI verificados:
   `docs/assets-audit.md` §9.5): las 4 fuentes CFF sólo requieren Brotli +
   reensamblar tablas en Go puro; las 8 TrueType usan transformación
   `glyf/loca` de WOFF2 y requieren reconstruir glifos (decodificador WOFF2 Go
-  puro o mantener fallback), sin Node/WebView/CGO.
+  puro o mantener fallback), sin Node/WebView/CGO. Subconjunto ES/EN
+  implementado en `internal/fontsubset` (detalle en
+  `docs/assets-audit.md` §9.5b): GenSenRounded-M (OFL, TrueType glyf) →
+  `app-font.ttf` de ~16 KB con `-extract-latin-font`.
 
 ### 9.7 Paso 1/5 del Bloque D — sync 60 s, contador monotónico y cofres en CLI
 

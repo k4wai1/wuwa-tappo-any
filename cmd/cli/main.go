@@ -1135,6 +1135,7 @@ func cmdExtractAssets(args []string) error {
 	out := fs.String("out", "", "directorio de salida (por defecto <XDG>/assets)")
 	verifyAgainst := fs.String("verify-against", "", "directorio de referencia para paridad byte a byte")
 	skipFonts := fs.Bool("skip-fonts", false, "omitir fuentes .woff2 (~58 MB) durante la extracción")
+	extractLatin := fs.Bool("extract-latin-font", false, "generar app-font.ttf (subconjunto ES/EN) desde el .woff2 latino; combinable con -skip-fonts")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1154,7 +1155,7 @@ func cmdExtractAssets(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	res, err := (&extractor.Extractor{SkipFonts: *skipFonts}).Extract(ctx, *in, outDir)
+	res, err := (&extractor.Extractor{SkipFonts: *skipFonts, LatinFont: *extractLatin}).Extract(ctx, *in, outDir)
 	if res.Verification.Path != "" {
 		fmt.Printf("archivo:        %s\n", res.Verification.Path)
 		fmt.Printf("sha256:         %s\n", res.Verification.SHA256)
@@ -1179,6 +1180,10 @@ func cmdExtractAssets(args []string) error {
 	}
 	fmt.Printf("salida:         %s\n", outDir)
 	fmt.Printf("manifest:       %s\n", res.ManifestPath)
+	if res.LatinFontPath != "" {
+		fmt.Printf("fuente latina:  %s (%d bytes, desde %s)\n",
+			res.LatinFontPath, res.LatinFontBytes, res.LatinFontSource)
+	}
 	if *verifyAgainst != "" {
 		total, ok, bad, missing, extra, err := verifyParity(*verifyAgainst, outDir)
 		if err != nil {

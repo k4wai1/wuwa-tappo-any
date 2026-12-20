@@ -683,6 +683,27 @@ func SetScaleFactor(sf float64) error {
 	return config.Save(b.cfg)
 }
 
+// FontPath devuelve la ruta de la fuente latina generada (app-font.ttf) en el
+// directorio de datos, o "" si no existe todavía. Nunca falla por ausencia:
+// Android debe usar la fuente del sistema en ese caso.
+func FontPath() string {
+	mu.Lock()
+	inited, cfg := b.inited, b.cfg
+	mu.Unlock()
+	if !inited {
+		return ""
+	}
+	dir, err := cfg.AssetsDirPath()
+	if err != nil {
+		return ""
+	}
+	path := filepath.Join(dir, "fonts", "app-font.ttf")
+	if st, err := os.Stat(path); err != nil || st.IsDir() || st.Size() == 0 {
+		return ""
+	}
+	return path
+}
+
 func RenderPet() (*Frame, error) {
 	mu.Lock()
 	defer mu.Unlock()
