@@ -614,3 +614,27 @@ func TestLookupBaseIndexesEmbeddedAssetsOnce(t *testing.T) {
 		t.Fatalf("tras invalidar = %q ok=%v", got, ok)
 	}
 }
+
+func TestDisplayNameRejectsTechnicalNames(t *testing.T) {
+	cases := []struct {
+		entry Entry
+		want  string
+	}{
+		{Entry{Name: "Jiuyan"}, "Jiuyan"},
+		{Entry{Title: "Aero Accesorio"}, "Aero Accesorio"},
+		{Entry{Name: "  "}, ""},
+		{Entry{Name: "249ef5fc-64e4-4f52-92c9-bc01aae0b1d0"}, ""},
+		{Entry{Name: "role_1603_1005"}, ""},
+		{Entry{Name: "accessory_1057"}, ""},
+		{Entry{Name: "character/body.png"}, ""},
+		{Entry{Name: "body.png"}, ""},
+		{Entry{Name: "12345"}, ""},
+		{Entry{Name: "https://host/x.png"}, ""},
+		{Entry{Label: "Banner"}, "Banner"},
+	}
+	for _, c := range cases {
+		if got := c.entry.DisplayName(); got != c.want {
+			t.Errorf("DisplayName(%+v) = %q, quiero %q", c.entry, got, c.want)
+		}
+	}
+}

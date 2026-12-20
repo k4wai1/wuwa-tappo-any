@@ -743,3 +743,29 @@ Detalles de normalización y reglas de UI verificados:
   confirmación compacta sobre el propio overlay y usa `OpenChest` (escritura
   real sólo tras confirmar). El badge del pet muestra un punto dorado sutil
   cuando al menos un cofre está listo (sondeo cada 30 s, sin abrir nada).
+
+### 9.10 Paso 5/5 del Bloque D — UI mínima, nombres legibles, ES/EN y fuente ligera
+
+- **UI sin detalles internos**: `MainActivity` se divide en tres pestañas
+  (`Inicio`, `Colección`, `Ajustes`). Inicio muestra usuario, el contador
+  monotónico y el botón grande Activar/Detener overlay; no se muestran rutas de
+  disco, nombres de PNG/UUID, estado de sync, cooldown, pendientes ni flags de
+  Android (`FLAG_WATCH_OUTSIDE_TOUCH`, `ACTION_OUTSIDE`). Esos detalles siguen
+  sólo en `cmd/cli`. El menú flotante de la pet queda en Redimensionar,
+  Minimizar, Abrir cofre (con aviso si hay uno listo), Abrir app y Cerrar.
+- **Nombres legibles**: `ItemView.DisplayName` sale de `assetcache.Store.Name`
+  (catálogo `appearance_asset.json` cacheado, sin red), que usa
+  `Entry.DisplayName()` con campos tolerantes `name`/`title`/`label` y descarta
+  valores técnicos (rutas, `.png`, `role_*`, `accessory_*`, UUID, IDs
+  numéricos). Si falta, la UI usa el alias limpio `Personaje N`/`Accesorio N`;
+  nunca un nombre de archivo.
+- **ES/EN**: todos los textos visibles viven en `res/values/strings.xml`
+  (inglés, idioma por defecto) y `res/values-es/strings.xml` (español).
+  `LocalePrefs` guarda `Sistema / Español / English` y `attachBaseContext` aplica
+  el idioma antes de inflar los layouts; cambiarlo recrea la Activity.
+- **Fuente ligera**: `Fonts.find` usa `Mobile.fontPath()` (`app-font.ttf` del
+  subconjunto ES/EN del Paso 2) con `Typeface.createFromFile` cacheado en
+  memoria y cae a una `.ttf/.otf` local o a la del sistema sin error si no
+  existe.
+- **Cerrar sesión**: `Mobile.Logout()` detiene el live, borra `token.json` y
+  limpia usuario/bolsa en memoria sin tocar los assets ya extraídos.

@@ -103,7 +103,7 @@ fun parseReward(raw: String): RewardRow {
 }
 
 fun formatRemaining(ms: Long): String {
-    if (ms <= 0L) return "listo"
+    if (ms <= 0L) return "0:00"
     val totalSec = (ms + 999L) / 1000L
     val h = totalSec / 3600L
     val m = (totalSec % 3600L) / 60L

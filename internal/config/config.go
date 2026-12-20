@@ -51,6 +51,8 @@ type Config struct {
 	Positioned bool `json:"positioned,omitempty"`
 	// HideBadge oculta el badge numérico (clic derecho).
 	HideBadge bool `json:"hide_badge,omitempty"`
+	// Language es el idioma de la UI: "system" (defecto), "es" o "en".
+	Language string `json:"language,omitempty"`
 }
 
 // ValidAnchor comprueba un nombre de anclaje soportado.
@@ -115,6 +117,11 @@ func (c Config) Validate() error {
 	}
 	if !ValidAnchor(c.Anchor) {
 		return fmt.Errorf("%w: anchor %q no soportado", ErrInvalidConfig, c.Anchor)
+	}
+	switch c.Language {
+	case "", "system", "es", "en":
+	default:
+		return fmt.Errorf("%w: language %q no soportado", ErrInvalidConfig, c.Language)
 	}
 	for _, m := range []int{c.MarginTop, c.MarginRight, c.MarginBottom, c.MarginLeft} {
 		if m < 0 || m > 1<<20 {

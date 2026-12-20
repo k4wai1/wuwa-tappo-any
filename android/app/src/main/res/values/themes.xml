@@ -20,4 +20,12 @@
         <item name="android:paddingBottom">10dp</item>
         <item name="android:minHeight">48dp</item>
     </style>
+
+    <style name="TabButton" parent="@android:style/Widget.Material.Button.Borderless">
+        <item name="android:textColor">@color/brown_dark</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:minHeight">44dp</item>
+        <item name="android:background">@drawable/tab_bg</item>
+    </style>
 </resources>

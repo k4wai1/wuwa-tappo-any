@@ -407,6 +407,24 @@ func Me() (*UserInfo, error) {
 	return &ui, nil
 }
 
+// Logout cierra la sesión: detiene el live, borra token.json y limpia en
+// memoria usuario/bolsa. Los assets ya extraídos/descargados se conservan.
+func Logout() error {
+	_ = StopLive()
+	if err := config.ClearSession(); err != nil {
+		return err
+	}
+	mu.Lock()
+	b.hasUser = false
+	b.user = api.User{}
+	b.userAt = time.Time{}
+	b.invalidateBagLocked()
+	b.epoch++
+	b.lastTotal = 0
+	mu.Unlock()
+	return nil
+}
+
 func ExtractExe(exePath string, skipFonts bool) (*ExtractResult, error) {
 	mu.Lock()
 	if !b.inited {
@@ -688,6 +706,38 @@ func OnTaps(n int32) error {
 	}
 	b.lastFrame = time.Now()
 	return nil
+}
+
+// Language devuelve el idioma guardado ("system" si vacío, "es" o "en").
+func Language() string {
+	mu.Lock()
+	defer mu.Unlock()
+	if b.cfg.Language == "" {
+		return "system"
+	}
+	return b.cfg.Language
+}
+
+// SetLanguage persiste la preferencia de idioma de la UI.
+func SetLanguage(lang string) error {
+	switch lang {
+	case "", "system":
+		lang = "system"
+	case "es", "en":
+	default:
+		return errors.New("mobile: idioma no soportado")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !b.inited {
+		return errors.New("mobile: llama a Init primero")
+	}
+	if lang == "system" {
+		b.cfg.Language = ""
+	} else {
+		b.cfg.Language = lang
+	}
+	return config.Save(b.cfg)
 }
 
 func SetScaleFactor(sf float64) error {

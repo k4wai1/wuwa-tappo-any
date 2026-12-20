@@ -4,22 +4,39 @@ import android.graphics.Typeface
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import com.k4wai1.wuwatappo.mobile.Mobile
 import java.io.File
 
 /**
- * Carga una fuente .ttf/.otf desde el directorio local de datos con fallback
- * automático a la fuente del sistema. No intenta decodificar .woff2.
+ * Fuente de la app. Prioridad: el subconjunto ligero ES/EN del Paso 2
+ * (app-font.ttf vía FontPath(), decodificado con Typeface.createFromFile y
+ * cacheado en memoria) y, si no existe, una .ttf/.otf local o la del sistema.
+ * Nunca falla por ausencia de la fuente.
  */
 object Fonts {
     @Volatile
-    private var attemptedDir: File? = null
+    private var attemptedKey: String? = null
     @Volatile
     private var cached: Typeface? = null
 
     fun find(filesDir: File, cacheDir: File): Typeface? {
-        if (attemptedDir == filesDir) return cached
-        val loaded = load(filesDir, cacheDir)
-        attemptedDir = filesDir
+        val latin = try {
+            Mobile.fontPath()
+        } catch (_: Throwable) {
+            ""
+        }
+        val key = "$latin|$filesDir|$cacheDir"
+        if (attemptedKey == key) return cached
+        val loaded = if (latin.isNotEmpty()) {
+            try {
+                Typeface.createFromFile(latin)
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            null
+        } ?: load(filesDir, cacheDir)
+        attemptedKey = key
         cached = loaded
         return loaded
     }
@@ -66,12 +83,13 @@ object Fonts {
     }
 
     private fun fontPriority(name: String): Int = when {
-        name.contains("prompt") -> 0
+        name.contains("app-font") -> 0
         name.contains("gensensrounded") -> 1
-        name.contains("nanumgothic") -> 2
-        name.contains("sourcehan") -> 3
-        name.contains("975maru") -> 4
-        else -> 5
+        name.contains("prompt") -> 2
+        name.contains("nanumgothic") -> 3
+        name.contains("sourcehan") -> 4
+        name.contains("975maru") -> 5
+        else -> 6
     }
 
     fun apply(view: View?, typeface: Typeface?) {

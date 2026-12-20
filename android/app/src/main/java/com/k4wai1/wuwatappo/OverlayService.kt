@@ -93,14 +93,6 @@ class OverlayService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
     private val tickRunnable = Runnable { renderPet() }
-    private val menuRefreshRunnable = object : Runnable {
-        override fun run() {
-            val view = menuView ?: return
-            val status = view.findViewById<TextView>(R.id.menuStatus)
-            updateMenuStatus(status)
-            handler.postDelayed(this, 1000L)
-        }
-    }
 
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
@@ -168,6 +160,10 @@ class OverlayService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(LocalePrefs.wrap(newBase))
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -392,6 +388,7 @@ class OverlayService : Service() {
     private fun setChestHint(ready: Boolean) {
         chestHintReady = ready
         petView?.setChestReady(ready)
+        updateMenuStatus()
     }
 
     private fun triggerTap() {
@@ -770,7 +767,6 @@ class OverlayService : Service() {
         val view = LayoutInflater.from(this)
             .inflate(R.layout.overlay_menu, null) as LinearLayout
         Fonts.apply(view, Fonts.find(filesDir, cacheDir))
-        val statusView = view.findViewById<TextView>(R.id.menuStatus)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -801,7 +797,7 @@ class OverlayService : Service() {
             (py + ph + 8).coerceIn(0, max(0, sh - mh))
         }
 
-        updateMenuStatus(statusView)
+        updateMenuStatus()
         view.findViewById<Button>(R.id.menuResize).setOnClickListener {
             startPinchResize()
         }
@@ -815,9 +811,6 @@ class OverlayService : Service() {
                     Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 )
             )
-        }
-        view.findViewById<Button>(R.id.menuSync).setOnClickListener {
-            syncNow(statusView)
         }
         view.findViewById<Button>(R.id.menuChest).setOnClickListener {
             showChestPanel()
@@ -833,12 +826,10 @@ class OverlayService : Service() {
         }
         menuView = view
         menuParams = params
-        handler.removeCallbacks(menuRefreshRunnable)
-        handler.postDelayed(menuRefreshRunnable, 1000L)
+        updateMenuStatus()
     }
 
     private fun hideMenu() {
-        handler.removeCallbacks(menuRefreshRunnable)
         hideChestPanel()
         val view = menuView ?: return
         menuView = null
@@ -902,7 +893,7 @@ class OverlayService : Service() {
                 } else {
                     status.text = result.exceptionOrNull()?.let {
                         getString(R.string.chest_panel_error, it.message ?: it.javaClass.simpleName)
-                    } ?: getString(R.string.gameplay_empty)
+                    } ?: getString(R.string.collection_empty)
                     left.isEnabled = false
                     right.isEnabled = false
                 }
@@ -916,7 +907,7 @@ class OverlayService : Service() {
         val view = try {
             parseChests(raw)
         } catch (_: Throwable) {
-            return Triple(getString(R.string.gameplay_empty), false, false)
+            return Triple(getString(R.string.collection_empty), false, false)
         }
         var leftReady = false
         var rightReady = false
@@ -932,9 +923,9 @@ class OverlayService : Service() {
         }
         val msg = when {
             leftReady || rightReady -> getString(R.string.chest_panel_choose)
-            wait.isNotEmpty() -> getString(R.string.chest_panel_wait, "${getString(R.string.chest_cooldown, wait)}")
-            missing.isNotEmpty() -> getString(R.string.chest_panel_wait, "$missing clics")
-            else -> getString(R.string.gameplay_empty)
+            wait.isNotEmpty() -> getString(R.string.chest_panel_wait, getString(R.string.chest_wait, wait))
+            missing.isNotEmpty() -> getString(R.string.chest_panel_wait, getString(R.string.chest_missing, missing.toIntOrNull() ?: 0))
+            else -> getString(R.string.collection_empty)
         }
         return Triple(msg, leftReady, rightReady)
     }
@@ -1016,49 +1007,15 @@ class OverlayService : Service() {
         }
     }
 
-    private fun updateMenuStatus(tv: TextView) {
-        io.execute {
-            val text = try {
-                val st = Mobile.syncStatus()
-                val sync = when {
-                    !st.getLive() -> "live inactivo"
-                    st.getLastError().orEmpty().isNotEmpty() -> "error"
-                    st.getPending() > 0 -> "pendiente (${st.getPending()})"
-                    else -> "ok"
-                }
-                val res = if (st.getResolutionMode() == "half") {
-                    getString(R.string.resolution_half)
-                } else {
-                    getString(R.string.resolution_native)
-                }
-                val cooldown = formatRemaining(st.getCooldownRemainingMs())
-                "Contador: ${st.getLocalTotal()} · servidor: ${st.getServerTotal()}\n" +
-                    "sync: $sync · cooldown: $cooldown\n" +
-                    "Escala: ${formatScale(st.getScaleFactor())} · $res"
-            } catch (_: Throwable) {
-                "Estado no disponible"
-            }
-            handler.post {
-                if (menuView != null) {
-                    tv.text = text
-                }
-            }
-        }
-    }
-
-    private fun syncNow(tv: TextView) {
-        tv.text = getString(R.string.menu_syncing)
-        io.execute {
-            try {
-                Mobile.syncActiveAssets()
-            } catch (_: Throwable) {
-            }
-            handler.post {
-                if (menuView != null) {
-                    updateMenuStatus(tv)
-                }
-                if (!minimized) renderPet()
-            }
+    // updateMenuStatus sólo marca el aviso visual del botón de cofre: el menú
+    // no muestra detalles técnicos de sync/cooldown (eso vive en cmd/cli).
+    private fun updateMenuStatus() {
+        val view = menuView ?: return
+        val chest = view.findViewById<Button>(R.id.menuChest) ?: return
+        chest.text = if (chestHintReady) {
+            getString(R.string.menu_open_chest_hint)
+        } else {
+            getString(R.string.menu_open_chest)
         }
     }
 

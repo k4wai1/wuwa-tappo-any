@@ -21,6 +21,8 @@ type ItemView struct {
 	Locked    bool `json:"locked"`
 	Universal bool `json:"universal"`
 	Selected  bool `json:"selected"`
+	// DisplayName es el nombre legible del catálogo/bundle; vacío si no hay.
+	DisplayName string `json:"display_name,omitempty"`
 }
 
 type listItemsResponse struct {
@@ -143,20 +145,46 @@ func (b *bridge) clientWithUser(ctx context.Context, ttl time.Duration) (*api.Cl
 }
 
 func filterItems(items []api.BagItem, assetType string, selectedID int64) []ItemView {
+	return filterItemsNaming(items, assetType, selectedID, nil)
+}
+
+// filterItemsNaming como filterItems, pero rellena DisplayName con nameFor
+// (catálogo local) cuando existe.
+func filterItemsNaming(
+	items []api.BagItem,
+	assetType string,
+	selectedID int64,
+	nameFor func(assetType, id string) string,
+) []ItemView {
 	out := make([]ItemView, 0, len(items))
 	for _, it := range items {
 		if assetType != "" && it.AssetType != assetType {
 			continue
 		}
+		display := ""
+		if nameFor != nil {
+			display = nameFor(it.AssetType, fmt.Sprint(int64(it.AssetID)))
+		}
 		out = append(out, ItemView{
-			BagItem:   it,
-			Owned:     it.Owned(),
-			Locked:    it.Locked(),
-			Universal: it.Universal(),
-			Selected:  int64(it.AssetID) == selectedID && selectedID > 0,
+			BagItem:     it,
+			Owned:       it.Owned(),
+			Locked:      it.Locked(),
+			Universal:   it.Universal(),
+			Selected:    int64(it.AssetID) == selectedID && selectedID > 0,
+			DisplayName: display,
 		})
 	}
 	return out
+}
+
+// itemNameFor resuelve nombres legibles desde appearance_asset.json cacheado,
+// sin red ni descargar assets por cada fila de la lista.
+func (b *bridge) itemNameFor(assetType, id string) string {
+	store, err := b.assetsStoreLocked()
+	if err != nil {
+		return ""
+	}
+	return store.Name(assetType, id)
 }
 
 // ListCharacters devuelve JSON con los personajes/skins y su estado
@@ -176,7 +204,7 @@ func ListCharacters() (string, error) {
 	charID, _, _ := b.selectedIDsLocked()
 	mu.Unlock()
 	resp := listItemsResponse{
-		Items:               filterItems(items, assetcache.KindCharacter, charID),
+		Items:               filterItemsNaming(items, assetcache.KindCharacter, charID, b.itemNameFor),
 		SelectedCharacterID: idString(charID),
 	}
 	raw, _ := json.Marshal(resp)
@@ -199,7 +227,7 @@ func ListAccessories() (string, error) {
 	_, accID, _ := b.selectedIDsLocked()
 	mu.Unlock()
 	resp := listItemsResponse{
-		Items:               filterItems(items, assetcache.KindAccessory, accID),
+		Items:               filterItemsNaming(items, assetcache.KindAccessory, accID, b.itemNameFor),
 		SelectedAccessoryID: idString(accID),
 	}
 	raw, _ := json.Marshal(resp)

@@ -192,3 +192,58 @@ func TestExtractExeMissing(t *testing.T) {
 		t.Fatal("ExtractExe con archivo inexistente debía fallar")
 	}
 }
+
+func TestLogoutClearsSessionAndKeepsAssets(t *testing.T) {
+	setupBridge(t)
+	sess := config.Session{InfoToken: "test-token", CUID: "cuid-test"}
+	if err := config.SaveSession(sess); err != nil {
+		t.Fatal(err)
+	}
+	st := SyncStatus()
+	if !st.HasSession {
+		t.Fatalf("debe haber sesión tras guardarla: %+v", st)
+	}
+	dir, err := b.cfg.AssetsDirPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "keep.txt")
+	if err := os.WriteFile(marker, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Logout(); err != nil {
+		t.Fatal(err)
+	}
+	st = SyncStatus()
+	if st.HasSession || st.LoggedIn {
+		t.Fatalf("tras Logout no debe haber sesión: %+v", st)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("los assets deben conservarse: %v", err)
+	}
+}
+
+func TestLanguagePreferencePersists(t *testing.T) {
+	setupBridge(t)
+	if got := Language(); got != "system" {
+		t.Fatalf("idioma por defecto = %q, quiero system", got)
+	}
+	if err := SetLanguage("es"); err != nil {
+		t.Fatal(err)
+	}
+	if got := Language(); got != "es" {
+		t.Fatalf("idioma = %q, quiero es", got)
+	}
+	if err := SetLanguage("system"); err != nil {
+		t.Fatal(err)
+	}
+	if got := Language(); got != "system" {
+		t.Fatalf("idioma = %q, quiero system", got)
+	}
+	if err := SetLanguage("fr"); err == nil {
+		t.Fatal("fr no debe aceptarse")
+	}
+}

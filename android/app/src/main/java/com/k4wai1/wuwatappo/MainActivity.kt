@@ -2,6 +2,7 @@ package com.k4wai1.wuwatappo
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Typeface
@@ -12,6 +13,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.LayoutInflater
+import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.LinearLayout
@@ -25,11 +27,18 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
-    private lateinit var statusText: TextView
-    private lateinit var skipFontsCheck: CheckBox
+    private lateinit var settingsPrefs: SharedPreferences
+    private lateinit var homeGreeting: TextView
+    private lateinit var homeCounter: TextView
+    private lateinit var homeAssetsState: TextView
+    private lateinit var homeSetupHint: TextView
+    private lateinit var homeOverlay: Button
+    private lateinit var homeSetup: Button
     private lateinit var characterList: LinearLayout
     private lateinit var accessoryList: LinearLayout
     private lateinit var chestList: LinearLayout
+    private lateinit var languageGroup: RadioGroup
+    private lateinit var langSystem: RadioButton
     private lateinit var resolutionGroup: RadioGroup
     private lateinit var resNative: RadioButton
     private lateinit var resHalf: RadioButton
@@ -37,22 +46,34 @@ class MainActivity : Activity() {
     private lateinit var touchPet: RadioButton
     private lateinit var touchOutside: RadioButton
     private lateinit var touchAccessibility: RadioButton
+    private lateinit var skipFontsCheck: CheckBox
+    private lateinit var pageHome: View
+    private lateinit var pageCollection: View
+    private lateinit var pageSettings: View
+    private lateinit var tabHome: Button
+    private lateinit var tabCollection: Button
+    private lateinit var tabSettings: Button
 
     private val io = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
-    private lateinit var settingsPrefs: SharedPreferences
 
     private var appFont: Typeface? = null
     private var suppressResolution = false
     private var suppressTouch = false
+    private var suppressLanguage = false
     private var resumed = false
+    private var overlayRunning = false
+    private var assetsReady = false
+    private var signedIn = false
+    private var nickname = ""
 
     private data class ChestUi(
         val place: String,
         val label: TextView,
         val action: Button,
         val remainingMs: Long,
-        val ready: Boolean
+        val ready: Boolean,
+        val missingClicks: Long
     )
 
     private val chestRows = ArrayList<ChestUi>()
@@ -73,17 +94,26 @@ class MainActivity : Activity() {
     @Volatile
     private var pendingCallback: String? = null
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(LocalePrefs.wrap(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         settingsPrefs = getSharedPreferences(SETTINGS_NAME, MODE_PRIVATE)
-        statusText = findViewById(R.id.statusText)
-        skipFontsCheck = findViewById(R.id.skipFontsCheck)
+        homeGreeting = findViewById(R.id.homeGreeting)
+        homeCounter = findViewById(R.id.homeCounter)
+        homeAssetsState = findViewById(R.id.homeAssetsState)
+        homeSetupHint = findViewById(R.id.homeSetupHint)
+        homeOverlay = findViewById(R.id.homeOverlay)
+        homeSetup = findViewById(R.id.homeSetup)
         characterList = findViewById(R.id.characterList)
         accessoryList = findViewById(R.id.accessoryList)
         chestList = findViewById(R.id.chestList)
-
+        languageGroup = findViewById(R.id.languageGroup)
+        langSystem = findViewById(R.id.langSystem)
         resolutionGroup = findViewById(R.id.resolutionGroup)
         resNative = findViewById(R.id.resNative)
         resHalf = findViewById(R.id.resHalf)
@@ -91,21 +121,31 @@ class MainActivity : Activity() {
         touchPet = findViewById(R.id.touchPet)
         touchOutside = findViewById(R.id.touchOutside)
         touchAccessibility = findViewById(R.id.touchAccessibility)
+        skipFontsCheck = findViewById(R.id.skipFontsCheck)
+        pageHome = findViewById(R.id.pageHome)
+        pageCollection = findViewById(R.id.pageCollection)
+        pageSettings = findViewById(R.id.pageSettings)
+        tabHome = findViewById(R.id.tabHome)
+        tabCollection = findViewById(R.id.tabCollection)
+        tabSettings = findViewById(R.id.tabSettings)
 
-        findViewById<Button>(R.id.loginButton).setOnClickListener { startLogin() }
-        findViewById<Button>(R.id.syncButton).setOnClickListener { syncAssets() }
-        findViewById<Button>(R.id.pickExeButton).setOnClickListener { pickExe() }
-        findViewById<Button>(R.id.startOverlayButton).setOnClickListener { startOverlay() }
-        findViewById<Button>(R.id.stopOverlayButton).setOnClickListener { stopOverlay() }
-        findViewById<Button>(R.id.refreshGameplayButton).setOnClickListener { refreshGameplay() }
+        tabHome.setOnClickListener { showTab(TAB_HOME) }
+        tabCollection.setOnClickListener { showTab(TAB_COLLECTION) }
+        tabSettings.setOnClickListener { showTab(TAB_SETTINGS) }
+        homeOverlay.setOnClickListener { toggleOverlay() }
+        homeSetup.setOnClickListener { showTab(TAB_SETTINGS) }
+        findViewById<Button>(R.id.importExe).setOnClickListener { pickExe() }
+        findViewById<Button>(R.id.updateAssets).setOnClickListener { syncAssets() }
+        findViewById<Button>(R.id.logoutButton).setOnClickListener { logout() }
 
         setupSelectors()
-        showSectionMessage(characterList, getString(R.string.gameplay_loading))
-        showSectionMessage(accessoryList, getString(R.string.gameplay_loading))
-        showSectionMessage(chestList, getString(R.string.gameplay_loading))
+        showTab(TAB_HOME)
+        showSectionMessage(characterList, getString(R.string.collection_loading))
+        showSectionMessage(accessoryList, getString(R.string.collection_loading))
+        showSectionMessage(chestList, getString(R.string.collection_loading))
 
         val callback = intent?.data?.toString()
-        if (!callback.isNullOrEmpty() && callback.startsWith("wuwa-buddy://")) {
+        if (!callback.isNullOrEmpty() && callback.startsWith(CALLBACK_SCHEME)) {
             pendingCallback = callback
         }
 
@@ -118,7 +158,7 @@ class MainActivity : Activity() {
                     appFont = tf
                     applyFontToView(findViewById(android.R.id.content))
                     syncSelectors()
-                    refreshStatus()
+                    refreshHome()
                     refreshGameplay()
                     pendingCallback?.let {
                         pendingCallback = null
@@ -126,7 +166,7 @@ class MainActivity : Activity() {
                     }
                 }
             } catch (t: Throwable) {
-                showError("Inicializando app", t)
+                showError(getString(R.string.error_init, t.message ?: t.javaClass.simpleName))
             }
         }
     }
@@ -135,7 +175,7 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val callback = intent.data?.toString() ?: return
-        if (!callback.startsWith("wuwa-buddy://")) return
+        if (!callback.startsWith(CALLBACK_SCHEME)) return
         if (ready) {
             completeLogin(callback)
         } else {
@@ -148,7 +188,8 @@ class MainActivity : Activity() {
         resumed = true
         if (ready) {
             syncSelectors()
-            refreshStatus()
+            refreshHome()
+            refreshGameplay()
         }
         if (chestRows.isNotEmpty()) {
             handler.removeCallbacks(chestTick)
@@ -170,11 +211,30 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
+    private fun showTab(tab: Int) {
+        pageHome.visibility = if (tab == TAB_HOME) View.VISIBLE else View.GONE
+        pageCollection.visibility = if (tab == TAB_COLLECTION) View.VISIBLE else View.GONE
+        pageSettings.visibility = if (tab == TAB_SETTINGS) View.VISIBLE else View.GONE
+        tabHome.isSelected = tab == TAB_HOME
+        tabCollection.isSelected = tab == TAB_COLLECTION
+        tabSettings.isSelected = tab == TAB_SETTINGS
+    }
+
     private fun setupSelectors() {
+        languageGroup.setOnCheckedChangeListener { _, checkedId ->
+            if (suppressLanguage) return@setOnCheckedChangeListener
+            val value = when (checkedId) {
+                R.id.langSpanish -> LocalePrefs.SPANISH
+                R.id.langEnglish -> LocalePrefs.ENGLISH
+                else -> LocalePrefs.SYSTEM
+            }
+            LocalePrefs.save(this, value)
+            // Aplicar el idioma equivale a recrear la Activity con el nuevo contexto.
+            recreate()
+        }
         resolutionGroup.setOnCheckedChangeListener { _, checkedId ->
             if (suppressResolution) return@setOnCheckedChangeListener
-            val mode = if (checkedId == R.id.resHalf) "half" else "native"
-            setResolutionMode(mode)
+            setResolutionMode(if (checkedId == R.id.resHalf) "half" else "native")
         }
         touchModeGroup.setOnCheckedChangeListener { _, checkedId ->
             if (suppressTouch) return@setOnCheckedChangeListener
@@ -185,7 +245,7 @@ class MainActivity : Activity() {
             }
             selectTouchMode(mode)
         }
-        syncTouchSelection()
+        syncSelectors()
     }
 
     private fun syncSelectors() {
@@ -197,7 +257,16 @@ class MainActivity : Activity() {
         suppressResolution = true
         if (resMode == "half") resHalf.isChecked = true else resNative.isChecked = true
         suppressResolution = false
+
         syncTouchSelection()
+
+        suppressLanguage = true
+        when (LocalePrefs.stored(settingsPrefs)) {
+            LocalePrefs.SPANISH -> languageGroup.check(R.id.langSpanish)
+            LocalePrefs.ENGLISH -> languageGroup.check(R.id.langEnglish)
+            else -> languageGroup.check(R.id.langSystem)
+        }
+        suppressLanguage = false
     }
 
     private fun syncTouchSelection() {
@@ -217,17 +286,10 @@ class MainActivity : Activity() {
             try {
                 Mobile.setResolutionMode(mode)
                 bumpOverlayRefresh()
-                runOnUiThread {
-                    toast(
-                        getString(
-                            if (mode == "half") R.string.resolution_half else R.string.resolution_native
-                        )
-                    )
-                    refreshStatus()
-                }
+                runOnUiThread { refreshHome() }
             } catch (t: Throwable) {
                 runOnUiThread { syncSelectors() }
-                showError("Resolución", t)
+                showError(getString(R.string.error_resolution, t.message ?: t.javaClass.simpleName))
             }
         }
     }
@@ -235,21 +297,112 @@ class MainActivity : Activity() {
     private fun selectTouchMode(mode: String) {
         settingsPrefs.edit().putString(KEY_TOUCH_MODE, mode).apply()
         if (mode != MODE_ACCESSIBILITY) return
-        // Sin root: el modo global depende de que el usuario active el servicio
-        // de accesibilidad en los ajustes del sistema.
         if (TouchAccessibilityService.isConnected()) return
-        toast(getString(R.string.accessibility_off))
+        toast(getString(R.string.settings_accessibility_off))
         try {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         } catch (_: Throwable) {
         }
     }
 
+    // refreshHome pinta sólo el contador monotónico y el estado corto: nada de
+    // sync, cooldown, rutas ni detalles internos (eso vive en cmd/cli).
+    private fun refreshHome() {
+        if (!ready) return
+        io.execute {
+            val st = try {
+                Mobile.syncStatus()
+            } catch (_: Throwable) {
+                null
+            }
+            val signed = st?.getHasSession() == true || st?.getLoggedIn() == true
+            val nick = st?.getNickname().orEmpty()
+            val total = st?.getTotalClickCount() ?: 0L
+            val live = st?.getLive() == true
+            val assets = assetsPresent()
+            runOnUiThread {
+                signedIn = signed
+                nickname = nick
+                overlayRunning = live
+                assetsReady = assets
+                homeGreeting.text = if (nick.isNotEmpty()) {
+                    getString(R.string.home_greeting, nick)
+                } else {
+                    getString(R.string.home_greeting_anon)
+                }
+                homeCounter.text = total.toString()
+                homeAssetsState.text = if (assets) {
+                    getString(R.string.home_assets_ready)
+                } else {
+                    getString(R.string.home_assets_missing)
+                }
+                homeOverlay.text = if (live) {
+                    getString(R.string.home_overlay_stop)
+                } else {
+                    getString(R.string.home_overlay_start)
+                }
+                homeSetupHint.visibility = if (signed && assets) View.GONE else View.VISIBLE
+                homeSetup.visibility = if (signed && assets) View.GONE else View.VISIBLE
+            }
+        }
+    }
+
+    private fun assetsPresent(): Boolean {
+        return try {
+            val dir = File(filesDir, "data/$APP_DIR/assets")
+            dir.isDirectory && (dir.list()?.isNotEmpty() == true)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun toggleOverlay() {
+        if (!ready) return
+        if (overlayRunning) {
+            stopOverlay()
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            toast(getString(R.string.home_overlay_permission))
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+            )
+            return
+        }
+        io.execute {
+            try {
+                Mobile.startLive()
+                runOnUiThread {
+                    startService(
+                        Intent(this, OverlayService::class.java)
+                            .setAction(OverlayService.ACTION_RELOAD_TOUCH_MODE)
+                    )
+                    toast(getString(R.string.status_overlay_started))
+                    refreshHome()
+                }
+            } catch (t: Throwable) {
+                showError(getString(R.string.error_live, t.message ?: t.javaClass.simpleName))
+            }
+        }
+    }
+
+    private fun stopOverlay() {
+        stopService(Intent(this, OverlayService::class.java))
+        if (!ready) return
+        io.execute {
+            try {
+                Mobile.stopLive()
+            } catch (_: Throwable) {
+            }
+            runOnUiThread { refreshHome() }
+        }
+    }
+
     private fun refreshGameplay() {
         if (!ready) return
-        showSectionMessage(characterList, getString(R.string.gameplay_loading))
-        showSectionMessage(accessoryList, getString(R.string.gameplay_loading))
-        showSectionMessage(chestList, getString(R.string.gameplay_loading))
         io.execute {
             val chars = runCatching { Mobile.listCharacters() }
             val accs = runCatching { Mobile.listAccessories() }
@@ -258,14 +411,10 @@ class MainActivity : Activity() {
                 populateAppearance(characterList, chars, true)
                 populateAppearance(accessoryList, accs, false)
                 populateChests(chestsRes)
-                refreshStatus()
             }
         }
     }
 
-    // refreshAppearanceQuick repinta sólo personajes/accesorios reutilizando la
-    // bolsa y el catálogo en memoria de Go (sin recargar cofres ni mostrar el
-    // placeholder): equipar un personaje no debe dejar la UI en "Cargando".
     private fun refreshAppearanceQuick() {
         if (!ready) return
         io.execute {
@@ -274,7 +423,6 @@ class MainActivity : Activity() {
             runOnUiThread {
                 updateAppearanceSelection(characterList, chars, true)
                 updateAppearanceSelection(accessoryList, accs, false)
-                refreshStatus()
             }
         }
     }
@@ -285,6 +433,14 @@ class MainActivity : Activity() {
         val label: TextView,
         val action: Button
     )
+
+    // displayName resuelve el nombre legible: nombre del bundle/catálogo y, si
+    // de verdad falta, un alias limpio (nunca un nombre de archivo o un UUID).
+    private fun displayName(row: AppearanceRow, isCharacter: Boolean): String {
+        if (row.name.isNotEmpty()) return row.name
+        val alias = if (isCharacter) R.string.fallback_character else R.string.fallback_accessory
+        return getString(alias, row.id)
+    }
 
     private fun populateAppearance(
         container: LinearLayout,
@@ -297,7 +453,7 @@ class MainActivity : Activity() {
         val raw = result.getOrElse { t ->
             showSectionMessage(
                 container,
-                getString(R.string.gameplay_load_error, t.message ?: t.javaClass.simpleName)
+                getString(R.string.collection_error, t.message ?: t.javaClass.simpleName)
             )
             return
         }
@@ -306,12 +462,12 @@ class MainActivity : Activity() {
         } catch (t: Throwable) {
             showSectionMessage(
                 container,
-                getString(R.string.gameplay_load_error, t.message ?: t.javaClass.simpleName)
+                getString(R.string.collection_error, t.message ?: t.javaClass.simpleName)
             )
             return
         }
         if (rows.isEmpty()) {
-            showSectionMessage(container, getString(R.string.gameplay_empty))
+            showSectionMessage(container, getString(R.string.collection_empty))
             return
         }
         val inflater = LayoutInflater.from(this)
@@ -326,58 +482,53 @@ class MainActivity : Activity() {
         }
     }
 
-    // applyRowState sólo actualiza texto/estado y listener de una fila: equipar
-    // no debe re-inflar cientos de vistas en el hilo de UI.
     private fun applyRowState(
         label: TextView,
         action: Button,
         row: AppearanceRow,
         isCharacter: Boolean
     ) {
-        val status = when {
-            row.locked -> getString(R.string.locked_action)
-            row.selected -> getString(R.string.equipped_action)
-            else -> getString(R.string.unlocked_action)
+        val state = when {
+            row.locked -> getString(R.string.state_locked)
+            row.selected -> getString(R.string.state_equipped)
+            else -> getString(R.string.state_available)
         }
         label.text = buildString {
-            append(row.name.ifEmpty { "#${row.id}" })
-            if (row.rarity.isNotEmpty()) append(" · ").append(row.rarity)
-            if (row.universal) append(" · universal")
-            append(" · ").append(status)
-            if (row.favorite) append(" · ★")
+            append(displayName(row, isCharacter))
+            if (row.universal) append(" · ").append(getString(R.string.collection_universal))
+            append(" · ").append(state)
+            if (row.favorite) append(" ").append(getString(R.string.collection_favorite))
         }
         when {
             row.locked || row.id <= 0L -> {
                 action.isEnabled = false
-                action.text = getString(R.string.locked_action)
+                action.text = getString(R.string.state_locked)
                 action.setOnClickListener(null)
             }
             isCharacter -> {
                 if (row.selected) {
                     action.isEnabled = false
-                    action.text = getString(R.string.equipped_action)
+                    action.text = getString(R.string.state_equipped)
                     action.setOnClickListener(null)
                 } else {
                     action.isEnabled = true
-                    action.text = getString(R.string.equip_action)
+                    action.text = getString(R.string.state_equip)
                     action.setOnClickListener { equipCharacter(row.id) }
                 }
             }
             row.selected -> {
                 action.isEnabled = true
-                action.text = getString(R.string.unequip_action)
+                action.text = getString(R.string.state_unequip)
                 action.setOnClickListener { unequipAccessory() }
             }
             else -> {
                 action.isEnabled = true
-                action.text = getString(R.string.equip_action)
+                action.text = getString(R.string.state_equip)
                 action.setOnClickListener { equipAccessory(row.id) }
             }
         }
     }
 
-    // updateAppearanceSelection repinta sólo las filas cuyo estado cambió
-    // (la equipada antes y la equipada ahora) reutilizando las vistas.
     private fun updateAppearanceSelection(
         container: LinearLayout,
         result: Result<String>,
@@ -405,60 +556,39 @@ class MainActivity : Activity() {
 
     private fun equipCharacter(id: Long) {
         if (!ready) return
-        statusText.text = getString(R.string.equipping_status)
         io.execute {
             try {
                 Mobile.equipCharacter(id)
                 bumpOverlayRefresh()
-                runOnUiThread {
-                    toast(getString(R.string.equip_character_ok))
-                    refreshAppearanceQuick()
-                }
+                runOnUiThread { refreshAppearanceQuick() }
             } catch (t: Throwable) {
-                runOnUiThread {
-                    toast(getString(R.string.equip_error, t.message ?: t.javaClass.simpleName))
-                    refreshStatus()
-                }
+                showError(getString(R.string.error_equip, t.message ?: t.javaClass.simpleName))
             }
         }
     }
 
     private fun equipAccessory(id: Long) {
         if (!ready) return
-        statusText.text = getString(R.string.equipping_status)
         io.execute {
             try {
                 Mobile.equipAccessory(id)
                 bumpOverlayRefresh()
-                runOnUiThread {
-                    toast(getString(R.string.equip_accessory_ok))
-                    refreshAppearanceQuick()
-                }
+                runOnUiThread { refreshAppearanceQuick() }
             } catch (t: Throwable) {
-                runOnUiThread {
-                    toast(getString(R.string.equip_error, t.message ?: t.javaClass.simpleName))
-                    refreshStatus()
-                }
+                showError(getString(R.string.error_equip, t.message ?: t.javaClass.simpleName))
             }
         }
     }
 
     private fun unequipAccessory() {
         if (!ready) return
-        statusText.text = getString(R.string.equipping_status)
         io.execute {
             try {
                 Mobile.unequipAccessory()
                 bumpOverlayRefresh()
-                runOnUiThread {
-                    toast(getString(R.string.unequip_accessory_ok))
-                    refreshAppearanceQuick()
-                }
+                runOnUiThread { refreshAppearanceQuick() }
             } catch (t: Throwable) {
-                runOnUiThread {
-                    toast(getString(R.string.equip_error, t.message ?: t.javaClass.simpleName))
-                    refreshStatus()
-                }
+                showError(getString(R.string.error_equip, t.message ?: t.javaClass.simpleName))
             }
         }
     }
@@ -470,7 +600,7 @@ class MainActivity : Activity() {
         val raw = result.getOrElse { t ->
             showSectionMessage(
                 chestList,
-                getString(R.string.gameplay_load_error, t.message ?: t.javaClass.simpleName)
+                getString(R.string.collection_error, t.message ?: t.javaClass.simpleName)
             )
             return
         }
@@ -479,7 +609,7 @@ class MainActivity : Activity() {
         } catch (t: Throwable) {
             showSectionMessage(
                 chestList,
-                getString(R.string.gameplay_load_error, t.message ?: t.javaClass.simpleName)
+                getString(R.string.collection_error, t.message ?: t.javaClass.simpleName)
             )
             return
         }
@@ -494,14 +624,16 @@ class MainActivity : Activity() {
             } else {
                 getString(R.string.chest_left)
             }
-            action.text = getString(R.string.chest_open_action)
+            action.text = getString(R.string.chest_open)
             applyFontToView(item)
             action.setOnClickListener { confirmOpenChest(row.place, name) }
-            chestRows.add(ChestUi(row.place, label, action, row.remainingMs, row.ready))
+            chestRows.add(
+                ChestUi(row.place, label, action, row.remainingMs, row.ready, row.missingClicks)
+            )
             chestList.addView(item)
         }
         if (chestRows.isEmpty()) {
-            showSectionMessage(chestList, getString(R.string.gameplay_empty))
+            showSectionMessage(chestList, getString(R.string.collection_empty))
             return
         }
         renderChests()
@@ -519,11 +651,11 @@ class MainActivity : Activity() {
                 getString(R.string.chest_left)
             }
             val remaining = (row.remainingMs - elapsed).coerceAtLeast(0L)
-            val readyNow = if (row.remainingMs > 0L) remaining == 0L else row.ready
-            row.label.text = if (readyNow) {
-                "$name: ${getString(R.string.chest_ready)}"
-            } else {
-                "$name: ${getString(R.string.chest_cooldown, formatRemaining(remaining))}"
+            val readyNow = if (row.remainingMs > 0L) remaining == 0L && row.ready else row.ready
+            row.label.text = when {
+                readyNow -> "$name: ${getString(R.string.chest_ready)}"
+                remaining > 0L -> "$name: ${getString(R.string.chest_wait, formatRemaining(remaining))}"
+                else -> "$name: ${getString(R.string.chest_missing, row.missingClicks)}"
             }
             row.action.isEnabled = readyNow
         }
@@ -533,8 +665,8 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle(R.string.chest_open_title)
             .setMessage(getString(R.string.chest_open_confirm, name))
-            .setPositiveButton(R.string.chest_open_ok) { _, _ -> openChest(place) }
-            .setNegativeButton(R.string.chest_open_cancel, null)
+            .setPositiveButton(R.string.chest_panel_open) { _, _ -> openChest(place) }
+            .setNegativeButton(R.string.chest_panel_cancel, null)
             .show()
     }
 
@@ -557,15 +689,7 @@ class MainActivity : Activity() {
                     refreshGameplay()
                 }
             } catch (t: Throwable) {
-                runOnUiThread {
-                    toast(
-                        getString(
-                            R.string.chest_open_error,
-                            t.message ?: t.javaClass.simpleName
-                        )
-                    )
-                    refreshStatus()
-                }
+                showError(getString(R.string.chest_open_error, t.message ?: t.javaClass.simpleName))
             }
         }
     }
@@ -580,7 +704,7 @@ class MainActivity : Activity() {
         container.addView(tv)
     }
 
-    private fun applyFontToView(view: android.view.View?) {
+    private fun applyFontToView(view: View?) {
         Fonts.apply(view, appFont)
     }
 
@@ -591,16 +715,16 @@ class MainActivity : Activity() {
 
     private fun startLogin() {
         if (!ready) return
-        statusText.text = "Abriendo login de Kuro…"
+        toast(getString(R.string.status_login_opening))
         io.execute {
             try {
                 val url = Mobile.buildLoginURL(Locale.getDefault().language)
                 runOnUiThread {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                    statusText.text = "Completa el login en el navegador; al volver se guardará la sesión."
+                    toast(getString(R.string.status_login_browser))
                 }
             } catch (t: Throwable) {
-                showError("Login", t)
+                showError(getString(R.string.error_login, t.message ?: t.javaClass.simpleName))
             }
         }
     }
@@ -610,37 +734,49 @@ class MainActivity : Activity() {
             pendingCallback = callbackUrl
             return
         }
-        statusText.text = "Completando login…"
         io.execute {
             try {
                 Mobile.completeWebLogin(callbackUrl)
                 runOnUiThread {
-                    toast("Sesión iniciada")
-                    refreshStatus()
+                    toast(getString(R.string.status_login_done))
+                    refreshHome()
                     refreshGameplay()
                 }
             } catch (t: Throwable) {
-                showError("Login", t)
+                showError(getString(R.string.error_login, t.message ?: t.javaClass.simpleName))
+            }
+        }
+    }
+
+    private fun logout() {
+        if (!ready) return
+        io.execute {
+            try {
+                Mobile.logout()
+            } catch (_: Throwable) {
+            }
+            runOnUiThread {
+                overlayRunning = false
+                stopService(Intent(this, OverlayService::class.java))
+                refreshHome()
+                refreshGameplay()
             }
         }
     }
 
     private fun syncAssets() {
         if (!ready) return
-        statusText.text = "Sincronizando assets del pet…"
+        toast(getString(R.string.status_syncing_assets))
         io.execute {
             try {
                 val res = Mobile.syncActiveAssets()
                 bumpOverlayRefresh()
                 runOnUiThread {
-                    toast(
-                        "Assets: ${res.getAssets()} · descargados ${res.getDownloaded()} " +
-                            "· caché ${res.getCached()} · base ${res.getBase()}"
-                    )
-                    refreshStatus()
+                    toast(getString(R.string.status_assets_synced, res.getAssets(), res.getDownloaded()))
+                    refreshHome()
                 }
             } catch (t: Throwable) {
-                showError("Assets", t)
+                showError(getString(R.string.error_assets, t.message ?: t.javaClass.simpleName))
             }
         }
     }
@@ -665,132 +801,41 @@ class MainActivity : Activity() {
 
     private fun extractExe(uri: Uri) {
         val skipFonts = skipFontsCheck.isChecked
-        statusText.text = "Copiando instalador…"
+        toast(getString(R.string.status_copying_installer))
         io.execute {
             val tmp = File(cacheDir, "byo-wuwa-tappo-setup.exe")
             try {
                 val input = contentResolver.openInputStream(uri)
-                    ?: throw IllegalStateException("No se pudo abrir el archivo")
+                    ?: throw IllegalStateException(getString(R.string.error_file_open))
                 input.use { src ->
                     tmp.outputStream().use { dst -> src.copyTo(dst) }
                 }
-                runOnUiThread {
-                    statusText.text = "Extrayendo assets del instalador (puede tardar)…"
-                }
+                runOnUiThread { toast(getString(R.string.status_extracting)) }
                 val res = Mobile.extractExe(tmp.absolutePath, skipFonts)
                 bumpOverlayRefresh()
                 val msg = buildString {
-                    append("Extraídos ${res.getAssets()} assets (${res.getTotalBytes()} bytes)")
+                    append(getString(R.string.status_extract_done, res.getAssets()))
                     if (res.getSkippedFonts() > 0) {
-                        append(" · ${res.getSkippedFonts()} fuentes omitidas")
+                        append(getString(R.string.status_extract_skipped_fonts, res.getSkippedFonts()))
                     }
                     if (!res.getMatchesRecommended()) {
-                        append(" · AVISO: SHA-256 distinto al recomendado (posible incompatibilidad)")
-                    }
-                    if (res.getWarning().orEmpty().isNotEmpty()) {
-                        append("\n").append(res.getWarning())
+                        append(getString(R.string.status_extract_sha_warning))
                     }
                 }
                 tmp.delete()
                 runOnUiThread {
                     toast(msg)
-                    refreshStatus()
+                    refreshHome()
                 }
             } catch (t: Throwable) {
                 tmp.delete()
-                showError("Extracción", t)
+                showError(getString(R.string.error_extract, t.message ?: t.javaClass.simpleName))
             }
         }
     }
 
-    private fun startOverlay() {
-        if (!ready) return
-        if (!Settings.canDrawOverlays(this)) {
-            toast(getString(R.string.overlay_permission))
-            startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-            )
-            return
-        }
-        statusText.text = "Iniciando overlay…"
-        io.execute {
-            try {
-                Mobile.startLive()
-                runOnUiThread {
-                    startService(
-                        Intent(this, OverlayService::class.java)
-                            .setAction(OverlayService.ACTION_RELOAD_TOUCH_MODE)
-                    )
-                    toast("Overlay activado")
-                    refreshStatus()
-                }
-            } catch (t: Throwable) {
-                showError("Live", t)
-            }
-        }
-    }
-
-    private fun stopOverlay() {
-        stopService(Intent(this, OverlayService::class.java))
-        if (!ready) return
-        io.execute {
-            try {
-                Mobile.stopLive()
-            } catch (_: Throwable) {
-            }
-            runOnUiThread { refreshStatus() }
-        }
-    }
-
-    private fun refreshStatus() {
-        if (!ready) return
-        io.execute {
-            val text = try {
-                val st = Mobile.syncStatus()
-                buildString {
-                    append("Sesión: ")
-                    if (st.getLoggedIn()) {
-                        append(st.getNickname().orEmpty().ifEmpty { "conectada" })
-                    } else if (st.getHasSession()) {
-                        append("guardada")
-                    } else {
-                        append("sin iniciar")
-                    }
-                    append("\nContador local: ").append(st.getLocalTotal())
-                    append(" · servidor: ").append(st.getServerTotal())
-                    append(" · pendientes: ").append(st.getPending())
-                    append("\nLive: ").append(if (st.getLive()) "activo" else "detenido")
-                    append(" · sprite: ").append(st.getSpriteSource())
-                    append(" (").append(st.getSurfaceWidth()).append("x")
-                        .append(st.getSurfaceHeight()).append(")")
-                    append("\nEscala: ").append(formatScale(st.getScaleFactor()))
-                    append(" · resolución: ").append(
-                        if (st.getResolutionMode() == "half") {
-                            getString(R.string.resolution_half)
-                        } else {
-                            getString(R.string.resolution_native)
-                        }
-                    )
-                    append("\nCooldown sync: ").append(formatRemaining(st.getCooldownRemainingMs()))
-                    append("\nassets: ").append(st.getAssetsDir())
-                    if (st.getLastError().orEmpty().isNotEmpty()) {
-                        append("\nÚltimo error: ").append(st.getLastError())
-                    }
-                }
-            } catch (t: Throwable) {
-                "Error de estado: ${t.message}"
-            }
-            runOnUiThread { statusText.text = text }
-        }
-    }
-
-    private fun showError(context: String, t: Throwable) {
-        val msg = "$context: ${t.message ?: t.javaClass.simpleName}"
+    private fun showError(msg: String) {
         runOnUiThread {
-            statusText.text = msg
             toast(msg)
         }
     }
@@ -807,5 +852,10 @@ class MainActivity : Activity() {
         private const val MODE_PET = "pet"
         private const val MODE_OUTSIDE = "outside"
         private const val MODE_ACCESSIBILITY = "accessibility"
+        private const val CALLBACK_SCHEME = "wuwa-buddy://"
+        private const val APP_DIR = "wuwa-tappo-any"
+        private const val TAB_HOME = 0
+        private const val TAB_COLLECTION = 1
+        private const val TAB_SETTINGS = 2
     }
 }

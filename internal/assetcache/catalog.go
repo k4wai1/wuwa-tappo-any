@@ -45,6 +45,9 @@ type Layer struct {
 // aparecen en character_skin; los atlas usan HeightLightID.
 type Entry struct {
 	Layer
+	Name          string `json:"name,omitempty"`
+	Title         string `json:"title,omitempty"`
+	Label         string `json:"label,omitempty"`
 	GameRoleID    int64  `json:"game_role_id,omitempty"`
 	HeightLightID int64  `json:"height_light_id,omitempty"`
 	Body1         *Layer `json:"body1,omitempty"`
@@ -215,6 +218,66 @@ func EntryURLs(e Entry) []string {
 	add(e.Head1)
 	add(e.Head2)
 	return out
+}
+
+// DisplayName devuelve el nombre legible de una entrada del catálogo o "" si
+// el bundle no lo trae. Tolera los nombres alternativos conocidos
+// (name/title/label) y descarta valores que parezcan rutas o IDs técnicos.
+func (e Entry) DisplayName() string {
+	for _, candidate := range []string{e.Name, e.Title, e.Label} {
+		if v := cleanDisplayName(candidate); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// cleanDisplayName acepta sólo texto humano: nada que acabe en extensión de
+// archivo, contenga rutas o sea puramente numérico/UUID.
+func cleanDisplayName(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	if strings.ContainsAny(s, "/\\") || strings.Contains(lower, ".png") ||
+		strings.Contains(lower, ".jpg") || strings.Contains(lower, ".webp") {
+		return ""
+	}
+	if strings.HasPrefix(lower, "http") || strings.HasPrefix(lower, "role_") ||
+		strings.HasPrefix(lower, "accessory_") {
+		return ""
+	}
+	digits := 0
+	letters := 0
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'):
+			letters++
+		case r == '-' || r == '_' || r == ' ':
+		default:
+			return s
+		}
+	}
+	// Un UUID o un ID técnico es casi todo dígitos y guiones sin palabras.
+	if digits > 0 && letters <= 2 {
+		return ""
+	}
+	if digits > 0 && !strings.Contains(s, " ") {
+		return ""
+	}
+	return s
+}
+
+// Name busca el nombre legible de un asset por tipo e ID en el catálogo
+// cacheado (sin red). Devuelve "" si no hay catálogo o la entrada no tiene nombre.
+func (s *Store) Name(kind, id string) string {
+	if e, ok := s.Lookup(kind, id); ok {
+		return e.DisplayName()
+	}
+	return ""
 }
 
 // LocalCharacter busca en el catálogo cacheado el primer character_skin con

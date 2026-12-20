@@ -1,72 +1,115 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Wuwa Tappo</string>
-    <string name="title">Wuwa Tappo 1.0.6</string>
-    <string name="subtitle">Overlay de mascota y contador — Go nativo</string>
-    <string name="status_loading">Cargando estado…</string>
-    <string name="login_button">Iniciar sesión con Kuro</string>
-    <string name="sync_button">Sincronizar assets del pet</string>
-    <string name="pick_exe_button">Elegir WuwaTappo…setup.exe</string>
-    <string name="skip_fonts">Omitir fuentes .woff2 (~58 MB)</string>
-    <string name="start_overlay">Activar overlay</string>
-    <string name="stop_overlay">Detener overlay</string>
-    <string name="overlay_permission">Permiso de overlay necesario</string>
-    <string name="hint">El .exe de Kuro Games lo aporta el usuario y nunca se sube al repo. Si no hay assets, se usa una mascota procedural. La fuente personalizada se toma de .ttf/.otf en el directorio de datos de la app; si no existe, se usa la del sistema.</string>
-    <string name="menu_open_app">Abrir app</string>
-    <string name="menu_sync_now">Sincronizar ahora</string>
-    <string name="menu_close_overlay">Cerrar overlay</string>
-    <string name="menu_syncing">Sincronizando…</string>
-    <string name="menu_resize">Redimensionar (pinza)</string>
-    <string name="menu_minimize">Minimizar</string>
-    <string name="pinch_hint">Pellizca para redimensionar · suelta para guardar</string>
+
+    <!-- Navegación -->
+    <string name="tab_home">Home</string>
+    <string name="tab_collection">Collection</string>
+    <string name="tab_settings">Settings</string>
+
+    <!-- Inicio -->
+    <string name="home_greeting">Hi, %1$s</string>
+    <string name="home_greeting_anon">Welcome</string>
+    <string name="home_counter_label">Clicks</string>
+    <string name="home_overlay_start">Start overlay</string>
+    <string name="home_overlay_stop">Stop overlay</string>
+    <string name="home_assets_ready">Pet assets ready</string>
+    <string name="home_assets_missing">Pet assets missing</string>
+    <string name="home_setup">Setup</string>
+    <string name="home_setup_hint">Sign in and add your installer to unlock everything</string>
+    <string name="home_overlay_permission">Overlay permission is needed</string>
+
+    <!-- Colección -->
+    <string name="collection_characters">Characters</string>
+    <string name="collection_accessories">Accessories</string>
+    <string name="collection_chests">Chests</string>
+    <string name="collection_loading">Loading…</string>
+    <string name="collection_empty">Nothing here yet</string>
+    <string name="collection_error">Could not load: %1$s</string>
+    <string name="collection_universal">Universal</string>
+    <string name="collection_favorite">★</string>
+    <string name="state_equipped">Equipped</string>
+    <string name="state_available">Available</string>
+    <string name="state_locked">Locked</string>
+    <string name="state_equip">Equip</string>
+    <string name="state_unequip">Remove</string>
+    <string name="fallback_character">Character %1$d</string>
+    <string name="fallback_accessory">Accessory %1$d</string>
+    <string name="chest_left">Left chest</string>
+    <string name="chest_right">Right chest</string>
+    <string name="chest_ready">Ready</string>
+    <string name="chest_wait">Ready in %1$s</string>
+    <string name="chest_missing">%1$d more clicks</string>
+    <string name="chest_open">Open</string>
+    <string name="chest_open_title">Open chest</string>
+    <string name="chest_open_confirm">Open %1$s? Clicks will be spent based on the reward.</string>
+    <string name="chest_open_ok">Chest opened</string>
+    <string name="chest_open_error">Opening chest: %1$s</string>
+    <string name="chest_reward">Reward: %1$s (%2$s) · clicks spent: %3$d</string>
+
+    <!-- Ajustes -->
+    <string name="settings_language">Language</string>
+    <string name="settings_language_system">System</string>
+    <string name="settings_language_spanish">Español</string>
+    <string name="settings_language_english">English</string>
+    <string name="settings_resolution">Image quality</string>
+    <string name="settings_resolution_native">Full</string>
+    <string name="settings_resolution_half">Light (half)</string>
+    <string name="settings_touch">Tap detection</string>
+    <string name="settings_touch_pet">Pet only</string>
+    <string name="settings_touch_outside">Outside taps</string>
+    <string name="settings_touch_accessibility">Global (experimental)</string>
+    <string name="settings_touch_note">Global uses Accessibility to count taps across the system. It may not work on every device or Android version, and it never reads what you type.</string>
+    <string name="settings_accessibility_off">Enable Wuwa Tappo in Accessibility for global mode</string>
+    <string name="settings_import">Import installer (.exe)</string>
+    <string name="settings_assets_update">Update pet assets</string>
+    <string name="settings_skip_fonts">Skip heavy fonts (~58 MB)</string>
+    <string name="settings_logout">Sign out</string>
+    <string name="settings_login">Sign in with Kuro</string>
+    <string name="settings_not_signed_in">Not signed in</string>
+
+    <!-- Menú flotante de la pet -->
+    <string name="menu_resize">Resize</string>
+    <string name="menu_minimize">Minimize</string>
+    <string name="menu_open_chest">Open chest</string>
+    <string name="menu_open_app">Open app</string>
+    <string name="menu_close_overlay">Close</string>
+    <string name="menu_open_chest_hint">Open chest · ready!</string>
+    <string name="menu_chest_none">No chest ready</string>
+    <string name="pinch_hint">Pinch to resize · release to save</string>
     <string name="bubble_text">Wuwa</string>
-    <string name="resolution_title">Resolución del bitmap compuesto</string>
-    <string name="resolution_native">Nativa (100 %)</string>
-    <string name="resolution_half">Mitad (50 %)</string>
-    <string name="touch_mode_title">Detección de toques (apagada por defecto)</string>
-    <string name="touch_mode_pet">Solo pet (por defecto)</string>
-    <string name="touch_mode_outside">Toque externo</string>
-    <string name="touch_mode_accessibility">Global (Experimental · Accesibilidad)</string>
-    <string name="touch_mode_note">Toque externo detecta gestos fuera de la pet sin permisos extra. Global con Accesibilidad cuenta toques en todo el sistema: puede no funcionar en todos los dispositivos o versiones de Android y nunca lee lo que escribes.</string>
-    <string name="accessibility_off">Activa Wuwa Tappo en Accesibilidad para el modo global</string>
-    <string name="accessibility_on">Accesibilidad activa: los toques globales cuentan</string>
-    <string name="accessibility_service_description">Cuenta toques en todo el sistema para animar la mascota. No lee texto, contraseñas, vistas ni coordenadas.</string>
-    <string name="menu_open_chest">Abrir cofre</string>
-    <string name="chest_panel_title">Cofres</string>
-    <string name="chest_panel_choose">Elige un cofre listo</string>
-    <string name="chest_panel_wait">Aún no listo: %1$s</string>
-    <string name="chest_panel_confirm">¿Abrir %1$s? Se consumirán clics según la recompensa.</string>
-    <string name="chest_panel_open">Abrir</string>
-    <string name="chest_panel_cancel">Cancelar</string>
-    <string name="chest_panel_error">No disponible: %1$s</string>
-    <string name="chest_panel_loading">Consultando cofres…</string>
-    <string name="refresh_gameplay">Recargar personajes, accesorios y cofres</string>
-    <string name="characters_title">Personajes / skins</string>
-    <string name="accessories_title">Accesorios</string>
-    <string name="chests_title">Cofres</string>
-    <string name="chests_note">Estado local desde user/me y server_time de activity-config. Cooldown visual 30 min; la apertura pide confirmación explícita.</string>
-    <string name="gameplay_loading">Cargando catálogo…</string>
-    <string name="gameplay_load_error">No se pudo cargar: %1$s</string>
-    <string name="equip_action">Equipar</string>
-    <string name="equipped_action">Equipado ✓</string>
-    <string name="unequip_action">Quitar</string>
-    <string name="locked_action">Bloqueado</string>
-    <string name="equip_character_ok">Personaje equipado</string>
-    <string name="equip_accessory_ok">Accesorio equipado</string>
-    <string name="unequip_accessory_ok">Accesorio desequipado</string>
-    <string name="equip_error">Equipando: %1$s</string>
-    <string name="chest_left">Cofre izquierdo</string>
-    <string name="chest_right">Cofre derecho</string>
-    <string name="chest_ready">listo</string>
-    <string name="chest_cooldown">cooldown %1$s</string>
-    <string name="chest_open_action">Abrir</string>
-    <string name="chest_open_title">Abrir cofre</string>
-    <string name="chest_open_confirm">¿Abrir %1$s? Se consumirán clicks según la recompensa.</string>
-    <string name="chest_open_ok">Cofre abierto</string>
-    <string name="chest_open_cancel">Cancelar</string>
-    <string name="chest_open_error">Abriendo cofre: %1$s</string>
-    <string name="chest_reward">Recompensa: %1$s (%2$s) · clicks consumidos: %3$d</string>
-    <string name="unlocked_action">Desbloqueado</string>
-    <string name="gameplay_empty">Sin resultados</string>
-    <string name="equipping_status">Aplicando apariencia…</string>
+    <string name="chest_panel_title">Chests</string>
+    <string name="chest_panel_choose">Pick a ready chest</string>
+    <string name="chest_panel_wait">Not ready yet: %1$s</string>
+    <string name="chest_panel_confirm">Open %1$s? Clicks will be spent based on the reward.</string>
+    <string name="chest_panel_open">Open</string>
+    <string name="chest_panel_cancel">Cancel</string>
+    <string name="chest_panel_error">Unavailable: %1$s</string>
+    <string name="chest_panel_loading">Checking chests…</string>
+
+    <!-- Accesibilidad -->
+    <string name="accessibility_service_description">Counts taps across the system to animate the pet. It never reads text, passwords, views or coordinates.</string>
+
+    <!-- Errores -->
+    <string name="error_generic">Something went wrong: %1$s</string>
+    <string name="error_init">Starting app: %1$s</string>
+    <string name="error_login">Sign in: %1$s</string>
+    <string name="error_assets">Pet assets: %1$s</string>
+    <string name="error_extract">Import: %1$s</string>
+    <string name="error_equip">Updating look: %1$s</string>
+    <string name="error_resolution">Image quality: %1$s</string>
+    <string name="error_live">Overlay: %1$s</string>
+    <string name="error_file_open">Could not open the file</string>
+    <string name="status_login_opening">Opening Kuro sign-in…</string>
+    <string name="status_login_browser">Finish signing in on the browser; you will come back automatically.</string>
+    <string name="status_login_done">Signed in</string>
+    <string name="status_syncing_assets">Updating pet assets…</string>
+    <string name="status_copying_installer">Copying installer…</string>
+    <string name="status_extracting">Extracting assets (this can take a while)…</string>
+    <string name="status_extract_done">Imported %1$d assets</string>
+    <string name="status_extract_skipped_fonts"> · %1$d fonts skipped</string>
+    <string name="status_extract_sha_warning"> · Warning: different SHA-256 (possible incompatibility)</string>
+    <string name="status_overlay_starting">Starting overlay…</string>
+    <string name="status_overlay_started">Overlay on</string>
+    <string name="status_assets_synced">Assets: %1$d · downloaded %2$d</string>
 </resources>

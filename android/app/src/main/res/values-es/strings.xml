@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Navegación -->
+    <string name="tab_home">Inicio</string>
+    <string name="tab_collection">Colección</string>
+    <string name="tab_settings">Ajustes</string>
+
+    <!-- Inicio -->
+    <string name="home_greeting">Hola, %1$s</string>
+    <string name="home_greeting_anon">Bienvenido</string>
+    <string name="home_counter_label">Clics</string>
+    <string name="home_overlay_start">Activar overlay</string>
+    <string name="home_overlay_stop">Detener overlay</string>
+    <string name="home_assets_ready">Assets del pet listos</string>
+    <string name="home_assets_missing">Faltan assets del pet</string>
+    <string name="home_setup">Configurar</string>
+    <string name="home_setup_hint">Inicia sesión y añade tu instalador para desbloquear todo</string>
+    <string name="home_overlay_permission">Permiso de overlay necesario</string>
+
+    <!-- Colección -->
+    <string name="collection_characters">Personajes</string>
+    <string name="collection_accessories">Accesorios</string>
+    <string name="collection_chests">Cofres</string>
+    <string name="collection_loading">Cargando…</string>
+    <string name="collection_empty">Aún no hay nada aquí</string>
+    <string name="collection_error">No se pudo cargar: %1$s</string>
+    <string name="collection_universal">Universal</string>
+    <string name="collection_favorite">★</string>
+    <string name="state_equipped">Equipado</string>
+    <string name="state_available">Disponible</string>
+    <string name="state_locked">Bloqueado</string>
+    <string name="state_equip">Equipar</string>
+    <string name="state_unequip">Quitar</string>
+    <string name="fallback_character">Personaje %1$d</string>
+    <string name="fallback_accessory">Accesorio %1$d</string>
+    <string name="chest_left">Cofre izquierdo</string>
+    <string name="chest_right">Cofre derecho</string>
+    <string name="chest_ready">Listo</string>
+    <string name="chest_wait">Listo en %1$s</string>
+    <string name="chest_missing">Faltan %1$d clics</string>
+    <string name="chest_open">Abrir</string>
+    <string name="chest_open_title">Abrir cofre</string>
+    <string name="chest_open_confirm">¿Abrir %1$s? Se consumirán clics según la recompensa.</string>
+    <string name="chest_open_ok">Cofre abierto</string>
+    <string name="chest_open_error">Abriendo cofre: %1$s</string>
+    <string name="chest_reward">Recompensa: %1$s (%2$s) · clics consumidos: %3$d</string>
+
+    <!-- Ajustes -->
+    <string name="settings_language">Idioma</string>
+    <string name="settings_language_system">Sistema</string>
+    <string name="settings_language_spanish">Español</string>
+    <string name="settings_language_english">English</string>
+    <string name="settings_resolution">Calidad de imagen</string>
+    <string name="settings_resolution_native">Nativa</string>
+    <string name="settings_resolution_half">Ligera (mitad)</string>
+    <string name="settings_touch">Detección de toques</string>
+    <string name="settings_touch_pet">Solo pet</string>
+    <string name="settings_touch_outside">Toque externo</string>
+    <string name="settings_touch_accessibility">Global (experimental)</string>
+    <string name="settings_touch_note">Global usa Accesibilidad para contar toques en todo el sistema. Puede no funcionar en todos los dispositivos o versiones de Android y nunca lee lo que escribes.</string>
+    <string name="settings_accessibility_off">Activa Wuwa Tappo en Accesibilidad para el modo global</string>
+    <string name="settings_import">Importar instalador (.exe)</string>
+    <string name="settings_assets_update">Actualizar assets del pet</string>
+    <string name="settings_skip_fonts">Omitir fuentes pesadas (~58 MB)</string>
+    <string name="settings_logout">Cerrar sesión</string>
+    <string name="settings_login">Iniciar sesión con Kuro</string>
+    <string name="settings_not_signed_in">Sin sesión iniciada</string>
+
+    <!-- Menú flotante de la pet -->
+    <string name="menu_resize">Redimensionar</string>
+    <string name="menu_minimize">Minimizar</string>
+    <string name="menu_open_chest">Abrir cofre</string>
+    <string name="menu_open_app">Abrir app</string>
+    <string name="menu_close_overlay">Cerrar</string>
+    <string name="menu_open_chest_hint">Abrir cofre · ¡listo!</string>
+    <string name="menu_chest_none">Sin cofre listo</string>
+    <string name="pinch_hint">Pellizca para redimensionar · suelta para guardar</string>
+    <string name="bubble_text">Wuwa</string>
+    <string name="chest_panel_title">Cofres</string>
+    <string name="chest_panel_choose">Elige un cofre listo</string>
+    <string name="chest_panel_wait">Aún no listo: %1$s</string>
+    <string name="chest_panel_confirm">¿Abrir %1$s? Se consumirán clics según la recompensa.</string>
+    <string name="chest_panel_open">Abrir</string>
+    <string name="chest_panel_cancel">Cancelar</string>
+    <string name="chest_panel_error">No disponible: %1$s</string>
+    <string name="chest_panel_loading">Consultando cofres…</string>
+
+    <!-- Accesibilidad -->
+    <string name="accessibility_service_description">Cuenta toques en todo el sistema para animar la mascota. Nunca lee texto, contraseñas, vistas ni coordenadas.</string>
+
+    <!-- Errores -->
+    <string name="error_generic">Algo salió mal: %1$s</string>
+    <string name="error_init">Iniciando app: %1$s</string>
+    <string name="error_login">Inicio de sesión: %1$s</string>
+    <string name="error_assets">Assets del pet: %1$s</string>
+    <string name="error_extract">Importando: %1$s</string>
+    <string name="error_equip">Actualizando aspecto: %1$s</string>
+    <string name="error_resolution">Calidad de imagen: %1$s</string>
+    <string name="error_live">Overlay: %1$s</string>
+    <string name="error_file_open">No se pudo abrir el archivo</string>
+    <string name="status_login_opening">Abriendo inicio de sesión de Kuro…</string>
+    <string name="status_login_browser">Completa el inicio de sesión en el navegador; al volver se guardará la sesión.</string>
+    <string name="status_login_done">Sesión iniciada</string>
+    <string name="status_syncing_assets">Actualizando assets del pet…</string>
+    <string name="status_copying_installer">Copiando instalador…</string>
+    <string name="status_extracting">Extrayendo assets (puede tardar)…</string>
+    <string name="status_extract_done">Importados %1$d assets</string>
+    <string name="status_extract_skipped_fonts"> · %1$d fuentes omitidas</string>
+    <string name="status_extract_sha_warning"> · Aviso: SHA-256 distinto al recomendado (posible incompatibilidad)</string>
+    <string name="status_overlay_starting">Iniciando overlay…</string>
+    <string name="status_overlay_started">Overlay activado</string>
+    <string name="status_assets_synced">Assets: %1$d · descargados %2$d</string>
+</resources>

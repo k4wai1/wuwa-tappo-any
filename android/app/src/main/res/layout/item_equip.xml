@@ -4,8 +4,8 @@
     android:layout_height="wrap_content"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingTop="3dp"
-    android:paddingBottom="3dp">
+    android:paddingTop="4dp"
+    android:paddingBottom="4dp">
 
     <TextView
         android:id="@+id/itemLabel"
@@ -15,7 +15,7 @@
         android:ellipsize="end"
         android:maxLines="2"
         android:textColor="@color/brown"
-        android:textSize="13sp" />
+        android:textSize="14sp" />
 
     <Button
         android:id="@+id/itemAction"
