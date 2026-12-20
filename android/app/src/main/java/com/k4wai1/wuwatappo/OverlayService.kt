@@ -30,6 +30,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -1051,7 +1052,11 @@ class OverlayService : Service() {
     // como la app original (entrada a 0 ms, retirada a los 3000 ms).
     private fun showChestPopup(reward: RewardRow) {
         hideChestPopup()
-        val level = ChestLevel(reward.rarityType)
+        val level = try {
+            Mobile.chestLevel(reward.rarityType)
+        } catch (_: Throwable) {
+            1
+        }
         val size = dp(96)
         val view = ImageView(this)
         view.scaleType = ImageView.ScaleType.FIT_CENTER
@@ -1083,17 +1088,16 @@ class OverlayService : Service() {
             } catch (_: Throwable) {
                 null
             }
-            val bmp = png?.takeIf { it.isNotEmpty() }?.let {
+            val bmp = png?.takeIf { it.isNotEmpty() }?.let { raw ->
                 try {
-                    BitmapFactory.decodeByteArray(it, 0, it.size)
+                    BitmapFactory.decodeByteArray(raw, 0, raw.size)
                 } catch (_: Throwable) {
                     null
                 }
             }
             handler.post {
-                if (chestPopupView === view) {
-                    if (bmp != null) view.setImageBitmap(bmp)
-                    view.alpha = 1f
+                if (chestPopupView === view && bmp != null) {
+                    view.setImageBitmap(bmp)
                 }
             }
         }
