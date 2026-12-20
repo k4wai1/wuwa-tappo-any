@@ -395,7 +395,8 @@ class MainActivity : Activity() {
         io.execute {
             try {
                 // 0 = automático; FrameDelayMs decide el valor efectivo (30 FPS).
-                Mobile.setRenderPrefs(fps, gpu)                bumpOverlayRefresh()
+                Mobile.setRenderPrefs(fps, gpu)
+                bumpOverlayRefresh()
             } catch (t: Throwable) {
                 runOnUiThread { syncFpsSelection() }
                 showError(getString(R.string.error_generic, t.message ?: t.javaClass.simpleName))
@@ -567,7 +568,7 @@ class MainActivity : Activity() {
         image.setImageDrawable(null)
         io.execute {
             val bmp = try {
-                val png = Mobile.thumbnail(kind, row.id, PREVIEW_PX)
+                val png = Mobile.thumbnail(kind, row.id, PREVIEW_PX.toLong())
                 if (png.isEmpty()) {
                     null
                 } else {
@@ -1017,7 +1018,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_PICK_EXE = 41
-        private const val PREVIEW_PX = 96L
+        private const val PREVIEW_PX = 96
         private const val SETTINGS_NAME = "settings"
         private const val KEY_TOUCH_MODE = "touch_mode"
         private const val KEY_REFRESH_SEQ = "refresh_seq"

@@ -1084,7 +1084,7 @@ class OverlayService : Service() {
         chestPopupView = view
         io.execute {
             val png = try {
-                Mobile.chestPopupPng(level, size)
+                Mobile.chestPopupPng(level.toLong(), size.toLong())
             } catch (_: Throwable) {
                 null
             }
