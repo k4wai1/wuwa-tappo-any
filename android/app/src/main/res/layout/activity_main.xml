@@ -25,18 +25,24 @@
         <Button
             android:id="@+id/tabHome"
             style="@style/TabButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="@string/tab_home" />
 
         <Button
             android:id="@+id/tabCollection"
             style="@style/TabButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="@string/tab_collection" />
 
         <Button
             android:id="@+id/tabSettings"
             style="@style/TabButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="@string/tab_settings" />
     </LinearLayout>
