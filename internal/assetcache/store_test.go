@@ -639,3 +639,23 @@ func TestDisplayNameRejectsTechnicalNames(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenRefreshesBaseDirOnSameRoot(t *testing.T) {
+	root := t.TempDir()
+	first, err := Open(Config{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	second, err := Open(Config{Root: root, BaseDir: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second {
+		t.Fatal("el mismo Root debe reutilizar el Store")
+	}
+	if second.BaseDir() != base {
+		t.Fatalf("BaseDir = %q, quiero %q (aportar el .exe no debe dejar el índice viejo)",
+			second.BaseDir(), base)
+	}
+}

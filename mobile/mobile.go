@@ -622,7 +622,10 @@ func ExtractExe(exePath string, skipFonts bool) (*ExtractResult, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	res, err := (&extractor.Extractor{SkipFonts: skipFonts}).Extract(ctx, exePath, assetsDir)
+	// Con skip-fonts se omite el .woff2 pesado, pero la fuente ligera ES/EN se
+	// genera al vuelo desde el stream: la UI necesita app-font.ttf siempre.
+	res, err := (&extractor.Extractor{SkipFonts: skipFonts, LatinFont: skipFonts}).
+		Extract(ctx, exePath, assetsDir)
 	if err != nil {
 		return nil, err
 	}

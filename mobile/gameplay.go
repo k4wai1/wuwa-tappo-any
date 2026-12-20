@@ -187,6 +187,42 @@ func (b *bridge) itemNameFor(assetType, id string) string {
 	return store.Name(assetType, id)
 }
 
+// fillDisplayNames completa DisplayName con el diccionario EN/ES (la fuente real
+// de nombres de la app original) y, si falta, con el catálogo de imágenes.
+func (b *bridge) fillDisplayNames(items []ItemView) {
+	need := false
+	for _, it := range items {
+		if it.DisplayName == "" {
+			need = true
+			break
+		}
+	}
+	if !need {
+		return
+	}
+	mu.Lock()
+	lang := "en"
+	if b.cfg.Language == "es" {
+		lang = "es"
+	}
+	mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	dict := loadNameDict(ctx, lang)
+	for i := range items {
+		if items[i].DisplayName != "" {
+			continue
+		}
+		if dict != nil {
+			if n := resolveDictName(dict, items[i].AssetType, items[i].AssetName); n != "" {
+				items[i].DisplayName = n
+				continue
+			}
+		}
+		items[i].DisplayName = b.itemNameFor(items[i].AssetType, fmt.Sprint(int64(items[i].AssetID)))
+	}
+}
+
 // ListCharacters devuelve JSON con los personajes/skins y su estado
 // poseído/bloqueado (quantity > 0), rareza normalizada y origen role_id.
 func ListCharacters() (string, error) {
@@ -207,6 +243,7 @@ func ListCharacters() (string, error) {
 		Items:               filterItemsNaming(items, assetcache.KindCharacter, charID, b.itemNameFor),
 		SelectedCharacterID: idString(charID),
 	}
+	b.fillDisplayNames(resp.Items)
 	raw, _ := json.Marshal(resp)
 	return string(raw), nil
 }
@@ -230,6 +267,7 @@ func ListAccessories() (string, error) {
 		Items:               filterItemsNaming(items, assetcache.KindAccessory, accID, b.itemNameFor),
 		SelectedAccessoryID: idString(accID),
 	}
+	b.fillDisplayNames(resp.Items)
 	raw, _ := json.Marshal(resp)
 	return string(raw), nil
 }

@@ -89,13 +89,17 @@ func New(cfg Config) (*Store, error) {
 	return newStore(cfg)
 }
 
-// Open devuelve el Store compartido (por Root+BaseDir+límites) ya existente o
-// crea uno nuevo: varias vistas o hilos no reabren ni reindexan el BYO-EXE.
+// Open devuelve el Store compartido (por Root) ya existente o crea uno nuevo:
+// varias vistas o hilos no reabren ni reindexan el BYO-EXE. El BaseDir se toma
+// del Store vivo para que aportar o cambiar el .exe no deje un índice viejo.
 func Open(cfg Config) (*Store, error) {
 	key := storeKey(cfg)
 	storeMu.Lock()
 	defer storeMu.Unlock()
 	if s, ok := openStores[key]; ok {
+		if base := strings.TrimSpace(cfg.BaseDir); base != "" && s.cfg.BaseDir != filepath.Clean(base) {
+			s.cfg.BaseDir = filepath.Clean(base)
+		}
 		return s, nil
 	}
 	s, err := newStore(cfg)
@@ -111,7 +115,8 @@ var (
 	openStores = map[string]*Store{}
 )
 
-// storeKey identifica un Store compartido por sus parámetros efectivos.
+// storeKey identifica un Store compartido por su Root efectivo: el BaseDir
+// puede variar (el usuario aporta el .exe después) sin crear otro Store.
 func storeKey(cfg Config) string {
 	root := strings.TrimSpace(cfg.Root)
 	if root == "" {
@@ -119,10 +124,7 @@ func storeKey(cfg Config) string {
 			root = def
 		}
 	}
-	return filepath.Clean(root) + "|" + filepath.Clean(cfg.BaseDir) +
-		"|" + strconv.FormatInt(cfg.MaxAssetBytes, 10) +
-		"|" + strconv.FormatInt(cfg.MaxCatalogBytes, 10) +
-		"|" + strconv.FormatInt(cfg.MaxCacheBytes, 10)
+	return filepath.Clean(root)
 }
 
 func newStore(cfg Config) (*Store, error) {

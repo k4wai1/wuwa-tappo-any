@@ -594,16 +594,15 @@ class MainActivity : Activity() {
         else -> ""
     }
 
-    // displayName resuelve el nombre legible: nombre del bundle/catálogo y, si
-    // de verdad falta, un alias limpio (nunca un nombre de archivo o un UUID).
+    // displayName resuelve el nombre legible con el diccionario/catálogo de Go
+    // (la fuente real de la app original) y, si de verdad falta, un alias
+    // limpio. Nunca se muestra el asset_name técnico (role_*.png).
     private fun displayName(row: AppearanceRow, isCharacter: Boolean): String {
         val kind = if (isCharacter) "character_skin" else "accessory"
-        val resolved = row.name.ifEmpty {
-            try {
-                Mobile.nameFor(kind, row.id)
-            } catch (_: Throwable) {
-                ""
-            }
+        val resolved = try {
+            Mobile.nameFor(kind, row.id)
+        } catch (_: Throwable) {
+            ""
         }
         if (resolved.isNotEmpty()) return resolved
         val alias = if (isCharacter) R.string.fallback_character else R.string.fallback_accessory
