@@ -597,7 +597,15 @@ class MainActivity : Activity() {
     // displayName resuelve el nombre legible: nombre del bundle/catálogo y, si
     // de verdad falta, un alias limpio (nunca un nombre de archivo o un UUID).
     private fun displayName(row: AppearanceRow, isCharacter: Boolean): String {
-        if (row.name.isNotEmpty()) return row.name
+        val kind = if (isCharacter) "character_skin" else "accessory"
+        val resolved = row.name.ifEmpty {
+            try {
+                Mobile.nameFor(kind, row.id)
+            } catch (_: Throwable) {
+                ""
+            }
+        }
+        if (resolved.isNotEmpty()) return resolved
         val alias = if (isCharacter) R.string.fallback_character else R.string.fallback_accessory
         return getString(alias, row.id)
     }

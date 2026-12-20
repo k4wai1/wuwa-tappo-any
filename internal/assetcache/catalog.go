@@ -304,6 +304,38 @@ func (s *Store) LocalCharacter() (id string, asset Asset, rawURL string, ok bool
 	return "", Asset{}, "", false
 }
 
+// FetchHostJSON descarga un JSON auxiliar del assets_host (p. ej.
+// app/json-host/dict_host.json o app/dict/en.json) sin guardarlo en disco.
+// Devuelve error si no hay host conocido o falla la red.
+func (s *Store) FetchHostJSON(ctx context.Context, rel string) ([]byte, error) {
+	s.mu.Lock()
+	host := s.meta.AssetsHost
+	s.mu.Unlock()
+	if h, err := normalizeHost(host); err == nil && h != "" {
+		host = h
+	} else {
+		host = DefaultAssetsHost
+	}
+	requestURL, _, err := splitAssetRef(host, rel)
+	if err != nil {
+		return nil, fmt.Errorf("assetcache: ruta JSON inválida %q: %w", rel, err)
+	}
+	resp, err := s.getLimited(ctx, requestURL, defaultMaxHostJSON, nil)
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
+// FindBaseAsset busca un archivo del BYO-EXE por ruta relativa (admite los
+// nombres con hash de Vite). Devuelve la ruta en disco o false.
+func (s *Store) FindBaseAsset(rel string) (string, bool) {
+	if s.cfg.BaseDir == "" {
+		return "", false
+	}
+	return lookupBase(s.cfg.BaseDir, rel)
+}
+
 // Lookup busca una entrada por tipo y ID (clave string del mapa).
 func (s *Store) Lookup(kind, id string) (Entry, bool) {
 	s.mu.Lock()

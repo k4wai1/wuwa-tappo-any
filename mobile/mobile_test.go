@@ -361,3 +361,62 @@ func TestThumbnailScalesCachedCharacter(t *testing.T) {
 		t.Fatalf("ID inexistente: %d bytes, err=%v", len(empty), err)
 	}
 }
+
+func TestResolveDictNameComposesCharacterAndSeries(t *testing.T) {
+	d := &nameDict{
+		Character: map[string]string{"1502": "Errante (Femenino)", "1107": "Carlotta"},
+		Series:    map[string]string{"1001": "Clásico"},
+		Accessory: map[string]string{"1001": "Bailarina Geliófila"},
+	}
+	cases := []struct{ kind, name, want string }{
+		{"character_skin", "role_1502_1001.png", "Errante (Femenino)・Clásico"},
+		{"character_skin", "role_1107_1001", "Carlotta・Clásico"},
+		{"accessory", "accessory_1001.png", "Bailarina Geliófila"},
+		{"character_skin", "9999", ""},
+		{"emote", "emote_angry.png", ""},
+	}
+	for _, c := range cases {
+		if got := resolveDictName(d, c.kind, c.name); got != c.want {
+			t.Errorf("resolveDictName(%s, %s) = %q, quiero %q", c.kind, c.name, got, c.want)
+		}
+	}
+}
+
+func TestChestLevelNormalizesRarity(t *testing.T) {
+	cases := map[string]int{
+		"common": 1, "Common": 1, "uncommon": 2, "Uncommon": 2,
+		"rare": 3, "Rare": 3, "epic": 4, "Epic": 4, "": 1, "otra": 1,
+	}
+	for rarity, want := range cases {
+		if got := ChestLevel(rarity); got != want {
+			t.Errorf("ChestLevel(%q) = %d, quiero %d", rarity, got, want)
+		}
+	}
+}
+
+func TestComposeChestPopupUsesBaseWhenPresent(t *testing.T) {
+	base := image.NewNRGBA(image.Rect(0, 0, 40, 40))
+	for i := range base.Pix {
+		base.Pix[i] = 255
+	}
+	with := ComposeChestPopup(4, 100, base)
+	without := ComposeChestPopup(4, 100, nil)
+	if with.Bounds().Dx() != 100 || without.Bounds().Dx() != 100 {
+		t.Fatalf("tamaño = %v / %v", with.Bounds(), without.Bounds())
+	}
+	// Con base, el grupo se dibuja en el centro (5/7 del lienzo).
+	if c := with.NRGBAAt(50, 50); c.A != 255 {
+		t.Fatalf("centro con base debe ser opaco: %+v", c)
+	}
+	// Sin base, el centro lleva el color dorado del nivel 4.
+	if c := without.NRGBAAt(50, 50); c.A != 255 || c.R < 200 || c.B > 120 {
+		t.Fatalf("centro sin base debe ser dorado: %+v", c)
+	}
+	// La esquina queda transparente en ambos.
+	if c := with.NRGBAAt(0, 0); c.A != 0 {
+		t.Fatalf("esquina con base debe ser transparente: %+v", c)
+	}
+	if c := without.NRGBAAt(0, 0); c.A != 0 {
+		t.Fatalf("esquina sin base debe ser transparente: %+v", c)
+	}
+}

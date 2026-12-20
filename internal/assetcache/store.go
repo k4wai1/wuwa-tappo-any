@@ -226,6 +226,9 @@ func updateDiskCatalog(root string, meta catalogMeta, cat *Catalog) {
 // Root devuelve el directorio de caché efectivo.
 func (s *Store) Root() string { return s.cfg.Root }
 
+// BaseDir es el directorio de assets extraídos del BYO-EXE (puede ser "").
+func (s *Store) BaseDir() string { return s.cfg.BaseDir }
+
 func (s *Store) catalogPath() string { return filepath.Join(s.cfg.Root, appearanceAssetFile) }
 func (s *Store) metaPath() string    { return filepath.Join(s.cfg.Root, catalogMetaFile) }
 

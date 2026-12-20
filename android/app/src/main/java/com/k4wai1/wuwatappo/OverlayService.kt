@@ -82,6 +82,7 @@ class OverlayService : Service() {
     private var pinchLatestScale = 0.5
 
     private var chestView: View? = null
+    private var chestPopupView: View? = null
     private var touchMode = MODE_PET
     private var accessPoller: Runnable? = null
     private var chestHintRunnable: Runnable? = null
@@ -1025,6 +1026,7 @@ class OverlayService : Service() {
                         if (reward == null) {
                             getString(R.string.chest_open_ok)
                         } else {
+                            showChestPopup(reward)
                             getString(
                                 R.string.chest_reward,
                                 reward.assetName,
@@ -1045,6 +1047,68 @@ class OverlayService : Service() {
 
     // updateMenuStatus sólo marca el aviso visual del botón de cofre: el menú
     // no muestra detalles técnicos de sync/cooldown (eso vive en cmd/cli).
+    // showChestPopup pinta el popup de recompensa junto a la pet durante ~3 s,
+    // como la app original (entrada a 0 ms, retirada a los 3000 ms).
+    private fun showChestPopup(reward: RewardRow) {
+        hideChestPopup()
+        val level = ChestLevel(reward.rarityType)
+        val size = dp(96)
+        val view = ImageView(this)
+        view.scaleType = ImageView.ScaleType.FIT_CENTER
+        val params = WindowManager.LayoutParams(
+            size,
+            size,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        params.gravity = Gravity.TOP or Gravity.START
+        val pet = petParams
+        val screen = screenSize()
+        params.x = ((pet?.x ?: 0) + (pet?.width ?: 0) / 2 - size / 2)
+            .coerceIn(0, (screen.first - size).coerceAtLeast(0))
+        params.y = ((pet?.y ?: 0) - size - dp(8))
+            .coerceIn(0, (screen.second - size).coerceAtLeast(0))
+        try {
+            windowManager.addView(view, params)
+        } catch (_: Throwable) {
+            return
+        }
+        chestPopupView = view
+        io.execute {
+            val png = try {
+                Mobile.chestPopupPng(level, size)
+            } catch (_: Throwable) {
+                null
+            }
+            val bmp = png?.takeIf { it.isNotEmpty() }?.let {
+                try {
+                    BitmapFactory.decodeByteArray(it, 0, it.size)
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            handler.post {
+                if (chestPopupView === view) {
+                    if (bmp != null) view.setImageBitmap(bmp)
+                    view.alpha = 1f
+                }
+            }
+        }
+        handler.postDelayed({ hideChestPopup() }, CHEST_POPUP_MS)
+    }
+
+    private fun hideChestPopup() {
+        val view = chestPopupView ?: return
+        chestPopupView = null
+        try {
+            windowManager.removeView(view)
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun updateMenuStatus() {
         val view = menuView ?: return
         val chest = view.findViewById<Button>(R.id.menuChest) ?: return
@@ -1259,6 +1323,7 @@ class OverlayService : Service() {
         private const val ACCESS_POLL_MS = 250L
         private const val MAX_POLL_TAPS = 10
         private const val CHEST_HINT_MS = 30000L
+        private const val CHEST_POPUP_MS = 3000L
         private const val MAX_BITMAPS = 8
     }
 }

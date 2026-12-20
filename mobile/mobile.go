@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -560,6 +561,46 @@ func decodeImageFile(path string) (image.Image, error) {
 	}
 	defer f.Close()
 	img, _, err := image.Decode(f)
+	return img, err
+}
+
+// ChestPopupPNG compone el popup de cofre del nivel indicado (1..4) a size px:
+// usa el PNG base del BYO-EXE si está y, si no, una versión simplificada con la
+// paleta original. Devuelve vacío si aún no hay Init.
+func ChestPopupPNG(level int32, size int32) ([]byte, error) {
+	mu.Lock()
+	inited := b.inited
+	mu.Unlock()
+	if !inited {
+		return nil, nil
+	}
+	var base image.Image
+	if store, err := assetStore(); err == nil {
+		name := chestBaseName(int(level))
+		if path, ok := store.FindBaseAsset("assets/" + name + ".png"); ok {
+			if img, err := decodeImageFile(path); err == nil {
+				base = img
+			}
+		}
+	}
+	return pet.EncodePNG(ComposeChestPopup(int(level), int(size), base))
+}
+
+// FitThumbnail reduce un PNG al lado mayor max px (para vistas previas).
+func FitThumbnail(png []byte, max int32) ([]byte, error) {
+	img, err := decodeImageBytes(png)
+	if err != nil {
+		return nil, err
+	}
+	if max <= 0 {
+		max = 96
+	}
+	return pet.EncodePNG(fitThumb(img, int(max)))
+}
+
+// decodeImageBytes decodifica un PNG/JPEG en memoria.
+func decodeImageBytes(raw []byte) (image.Image, error) {
+	img, _, err := image.Decode(bytes.NewReader(raw))
 	return img, err
 }
 
