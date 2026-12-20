@@ -45,6 +45,11 @@ class MainActivity : Activity() {
     private lateinit var resolutionGroup: RadioGroup
     private lateinit var resNative: RadioButton
     private lateinit var resHalf: RadioButton
+    private lateinit var fpsGroup: RadioGroup
+    private lateinit var fpsAuto: RadioButton
+    private lateinit var fps30: RadioButton
+    private lateinit var fps60: RadioButton
+    private lateinit var gpuCheck: CheckBox
     private lateinit var touchModeGroup: RadioGroup
     private lateinit var touchPet: RadioButton
     private lateinit var touchOutside: RadioButton
@@ -66,6 +71,7 @@ class MainActivity : Activity() {
     private var suppressResolution = false
     private var suppressTouch = false
     private var suppressLanguage = false
+    private var suppressFps = false
     private var resumed = false
     private var overlayRunning = false
     private var signedIn = false
@@ -131,6 +137,11 @@ class MainActivity : Activity() {
         resolutionGroup = findViewById(R.id.resolutionGroup)
         resNative = findViewById(R.id.resNative)
         resHalf = findViewById(R.id.resHalf)
+        fpsGroup = findViewById(R.id.fpsGroup)
+        fpsAuto = findViewById(R.id.fpsAuto)
+        fps30 = findViewById(R.id.fps30)
+        fps60 = findViewById(R.id.fps60)
+        gpuCheck = findViewById(R.id.gpuCheck)
         touchModeGroup = findViewById(R.id.touchModeGroup)
         touchPet = findViewById(R.id.touchPet)
         touchOutside = findViewById(R.id.touchOutside)
@@ -260,6 +271,24 @@ class MainActivity : Activity() {
             if (suppressResolution) return@setOnCheckedChangeListener
             setResolutionMode(if (checkedId == R.id.resHalf) "half" else "native")
         }
+        fpsGroup.setOnCheckedChangeListener { _, checkedId ->
+            if (suppressFps) return@setOnCheckedChangeListener
+            val fps = when (checkedId) {
+                R.id.fps60 -> 60
+                R.id.fps30 -> 30
+                else -> 0
+            }
+            saveRenderPrefs(fps, gpuCheck.isChecked)
+        }
+        gpuCheck.setOnCheckedChangeListener { _, checked ->
+            if (suppressFps) return@setOnCheckedChangeListener
+            val fps = when (fpsGroup.checkedRadioButtonId) {
+                R.id.fps60 -> 60
+                R.id.fps30 -> 30
+                else -> 0
+            }
+            saveRenderPrefs(fps, checked)
+        }
         touchModeGroup.setOnCheckedChangeListener { _, checkedId ->
             if (suppressTouch) return@setOnCheckedChangeListener
             val mode = when (checkedId) {
@@ -282,6 +311,7 @@ class MainActivity : Activity() {
         if (resMode == "half") resHalf.isChecked = true else resNative.isChecked = true
         suppressResolution = false
 
+        syncFpsSelection()
         syncTouchSelection()
 
         suppressLanguage = true
@@ -314,6 +344,42 @@ class MainActivity : Activity() {
             } catch (t: Throwable) {
                 runOnUiThread { syncSelectors() }
                 showError(getString(R.string.error_resolution, t.message ?: t.javaClass.simpleName))
+            }
+        }
+    }
+
+    // syncFpsSelection refleja en los ajustes el límite y el modo GPU guardados.
+    private fun syncFpsSelection() {
+        val delay = try {
+            Mobile.frameDelayMs()
+        } catch (_: Throwable) {
+            33L
+        }
+        val gpu = try {
+            Mobile.gpuRenderEnabled()
+        } catch (_: Throwable) {
+            false
+        }
+        suppressFps = true
+        when {
+            delay <= 17L -> fpsGroup.check(R.id.fps60)
+            delay <= 34L -> fpsGroup.check(R.id.fps30)
+            else -> fpsGroup.check(R.id.fpsAuto)
+        }
+        gpuCheck.isChecked = gpu
+        suppressFps = false
+    }
+
+    private fun saveRenderPrefs(fps: Int, gpu: Boolean) {
+        if (!ready) return
+        io.execute {
+            try {
+                // 0 = automático; FrameDelayMs decide el valor efectivo (30 FPS).
+                Mobile.setRenderPrefs(fps, gpu)
+                bumpOverlayRefresh()
+            } catch (t: Throwable) {
+                runOnUiThread { syncFpsSelection() }
+                showError(getString(R.string.error_generic, t.message ?: t.javaClass.simpleName))
             }
         }
     }

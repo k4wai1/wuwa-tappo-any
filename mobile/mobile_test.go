@@ -187,6 +187,35 @@ func TestSetScaleFactorPersistsAndClamps(t *testing.T) {
 	}
 }
 
+func TestSetRenderPrefsPersistsAndValidates(t *testing.T) {
+	setupBridge(t)
+	if got := FrameDelayMs(); got != 33 {
+		t.Fatalf("automático = %d ms, quiero 33 (30 FPS)", got)
+	}
+	if err := SetRenderPrefs(60, true); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxFPS != 60 || !cfg.GPURender {
+		t.Fatalf("persistido = fps %d gpu %v", cfg.MaxFPS, cfg.GPURender)
+	}
+	if got := FrameDelayMs(); got != 16 {
+		t.Fatalf("60 FPS = %d ms, quiero 16", got)
+	}
+	if err := SetRenderPrefs(45, false); err == nil {
+		t.Fatal("45 FPS debe rechazarse")
+	}
+	if err := SetRenderPrefs(30, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := FrameDelayMs(); got != 33 {
+		t.Fatalf("30 FPS = %d ms, quiero 33", got)
+	}
+}
+
 func TestExtractExeMissing(t *testing.T) {
 	setupBridge(t)
 	_, err := ExtractExe(filepath.Join(t.TempDir(), "no-existe.exe"), true)

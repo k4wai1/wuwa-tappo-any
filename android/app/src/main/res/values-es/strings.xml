@@ -58,6 +58,11 @@
     <string name="settings_resolution">Calidad de imagen</string>
     <string name="settings_resolution_native">Nativa</string>
     <string name="settings_resolution_half">Ligera (mitad)</string>
+    <string name="settings_fps">Fotogramas por segundo</string>
+    <string name="settings_fps_auto">Automático (30)</string>
+    <string name="settings_fps_30">30 FPS</string>
+    <string name="settings_fps_60">60 FPS</string>
+    <string name="settings_gpu">Render por GPU (experimental)</string>
     <string name="settings_touch">Detección de toques</string>
     <string name="settings_touch_pet">Solo pet</string>
     <string name="settings_touch_outside">Toque externo</string>

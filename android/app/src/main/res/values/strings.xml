@@ -60,6 +60,11 @@
     <string name="settings_resolution">Image quality</string>
     <string name="settings_resolution_native">Full</string>
     <string name="settings_resolution_half">Light (half)</string>
+    <string name="settings_fps">Frame rate</string>
+    <string name="settings_fps_auto">Automatic (30)</string>
+    <string name="settings_fps_30">30 FPS</string>
+    <string name="settings_fps_60">60 FPS</string>
+    <string name="settings_gpu">GPU rendering (experimental)</string>
     <string name="settings_touch">Tap detection</string>
     <string name="settings_touch_pet">Pet only</string>
     <string name="settings_touch_outside">Outside taps</string>

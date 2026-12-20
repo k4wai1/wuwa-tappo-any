@@ -883,6 +883,44 @@ func SetLanguage(lang string) error {
 	return config.Save(b.cfg)
 }
 
+// FrameDelayMs devuelve el retardo entre ticks del overlay según MaxFPS
+// (0 = automático 30 FPS). Sólo cambia la tasa de dibujo: la animación se
+// integra con el tiempo real transcurrido, así que no altera sus tiempos.
+func FrameDelayMs() int64 {
+	mu.Lock()
+	fps := b.cfg.MaxFPS
+	mu.Unlock()
+	if fps <= 0 {
+		fps = 30
+	}
+	return int64(1000 / fps)
+}
+
+// GPURenderEnabled indica si Android debe usar render por GPU (experimental).
+func GPURenderEnabled() bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return b.cfg.GPURender
+}
+
+// SetRenderPrefs guarda el límite de FPS (0 automático, 30 o 60) y si se usa
+// render GPU en Android (experimental). El overlay lo aplica al instante.
+func SetRenderPrefs(maxFPS int, gpu bool) error {
+	switch maxFPS {
+	case 0, 30, 60:
+	default:
+		return errors.New("mobile: maxFPS debe ser 0, 30 o 60")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !b.inited {
+		return errors.New("mobile: llama a Init primero")
+	}
+	b.cfg.MaxFPS = maxFPS
+	b.cfg.GPURender = gpu
+	return config.Save(b.cfg)
+}
+
 func SetScaleFactor(sf float64) error {
 	mu.Lock()
 	defer mu.Unlock()

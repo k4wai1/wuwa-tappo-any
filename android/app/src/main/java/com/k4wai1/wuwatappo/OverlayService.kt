@@ -100,6 +100,7 @@ class OverlayService : Service() {
             KEY_TOUCH_MODE -> applyTouchMode()
             KEY_REFRESH_SEQ -> if (!minimized) {
                 hideMenu()
+                petView?.let { applyRenderMode(it) }
                 renderPet()
                 refreshChestHint()
             }
@@ -238,6 +239,7 @@ class OverlayService : Service() {
 
     private fun addPetView() {
         val view = PetView(this)
+        applyRenderMode(view)
         val params = WindowManager.LayoutParams(
             1,
             1,
@@ -267,6 +269,21 @@ class OverlayService : Service() {
                 windowManager.removeView(view)
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    // applyRenderMode activa LAYER_TYPE_HARDWARE (GPU, experimental) o software.
+    // Si el dispositivo no acelera la capa, Android cae solo a software.
+    private fun applyRenderMode(view: View) {
+        val gpu = try {
+            Mobile.gpuRenderEnabled()
+        } catch (_: Throwable) {
+            false
+        }
+        val layer = if (gpu) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_SOFTWARE
+        try {
+            view.setLayerType(layer, null)
+        } catch (_: Throwable) {
         }
     }
 
@@ -595,9 +612,14 @@ class OverlayService : Service() {
     private fun scheduleNext(frame: CompositeFrame?) {
         handler.removeCallbacks(tickRunnable)
         if (minimized) return
+        val frameMs = try {
+            Mobile.frameDelayMs()
+        } catch (_: Throwable) {
+            FRAME_MS
+        }.coerceIn(8L, 100L)
         val delay = when {
-            frame == null -> FRAME_MS
-            frame.getActive() || frame.getAnimating() -> FRAME_MS
+            frame == null -> frameMs
+            frame.getActive() || frame.getAnimating() -> frameMs
             else -> frame.getNextBlinkMs().coerceIn(16L, 60000L)
         }
         handler.postDelayed(tickRunnable, delay)

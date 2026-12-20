@@ -53,6 +53,12 @@ type Config struct {
 	HideBadge bool `json:"hide_badge,omitempty"`
 	// Language es el idioma de la UI: "system" (defecto), "es" o "en".
 	Language string `json:"language,omitempty"`
+	// MaxFPS limita la tasa de refresco del overlay: 0 = automático (30),
+	// 30 o 60. No cambia la animación (se integra con el tiempo real).
+	MaxFPS int `json:"max_fps,omitempty"`
+	// GPURender activa el render acelerado por GPU en Android (experimental);
+	// si el dispositivo no lo soporta, cae a software.
+	GPURender bool `json:"gpu_render,omitempty"`
 }
 
 // ValidAnchor comprueba un nombre de anclaje soportado.
@@ -122,6 +128,11 @@ func (c Config) Validate() error {
 	case "", "system", "es", "en":
 	default:
 		return fmt.Errorf("%w: language %q no soportado", ErrInvalidConfig, c.Language)
+	}
+	switch c.MaxFPS {
+	case 0, 30, 60:
+	default:
+		return fmt.Errorf("%w: max_fps %d no soportado (0, 30 o 60)", ErrInvalidConfig, c.MaxFPS)
 	}
 	for _, m := range []int{c.MarginTop, c.MarginRight, c.MarginBottom, c.MarginLeft} {
 		if m < 0 || m > 1<<20 {

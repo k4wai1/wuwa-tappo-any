@@ -272,6 +272,54 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
+                android:text="@string/settings_fps"
+                android:textColor="@color/brown_dark"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <RadioGroup
+                android:id="@+id/fpsGroup"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <RadioButton
+                    android:id="@+id/fpsAuto"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/settings_fps_auto"
+                    android:textColor="@color/brown"
+                    android:textSize="14sp" />
+
+                <RadioButton
+                    android:id="@+id/fps30"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/settings_fps_30"
+                    android:textColor="@color/brown"
+                    android:textSize="14sp" />
+
+                <RadioButton
+                    android:id="@+id/fps60"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/settings_fps_60"
+                    android:textColor="@color/brown"
+                    android:textSize="14sp" />
+            </RadioGroup>
+
+            <CheckBox
+                android:id="@+id/gpuCheck"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/settings_gpu"
+                android:textColor="@color/brown"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
                 android:text="@string/settings_touch"
                 android:textColor="@color/brown_dark"
                 android:textSize="15sp"
