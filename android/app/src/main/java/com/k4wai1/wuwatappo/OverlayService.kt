@@ -35,6 +35,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.k4wai1.wuwatappo.mobile.CompositeFrame
 import com.k4wai1.wuwatappo.mobile.Mobile
+import java.util.LinkedHashMap
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.max
@@ -56,17 +57,35 @@ class OverlayService : Service() {
     private var bubbleView: TextView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
 
-    private var compositeBitmap: Bitmap? = null
+    // Bitmaps compuestos por frameKey (idle/blink/press1..3): un tap o una
+    // animación que vuelve a una clave ya vista no cruza píxeles por JNI ni
+    // vuelve a decodificar PNG. La LRU acota la memoria (8 × 560×560×4 ≈ 10 MB).
+    private val bitmapCache = object : LinkedHashMap<String, Bitmap>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean {
+            val evict = size > MAX_BITMAPS
+            if (evict && eldest != null) {
+                // Go ya no debe creer que Android conserva este bitmap. No se
+                // recicla aquí: el frame pudo entregarse a la vista y seguir en
+                // uso durante el draw; el GC lo libera al perder las referencias.
+                try {
+                    Mobile.forgetBitmapKnown(eldest.key)
+                } catch (_: Throwable) {
+                }
+            }
+            return evict
+        }
+    }
     private var compositeRevision = -1L
-    private var compositeKey = ""
+    private var renderPending = false
 
     private var pinchStartScale = 0.5
     private var pinchLatestScale = 0.5
 
+    private var chestView: View? = null
     private var touchMode = MODE_PET
-    private var rootWatcher: RootTouchWatcher? = null
-    private var rootActive = false
-    private var rootStarting = false
+    private var accessPoller: Runnable? = null
+    private var chestHintRunnable: Runnable? = null
+    private var chestHintReady = false
     private var minimized = false
     @Volatile
     private var destroyed = false
@@ -86,7 +105,11 @@ class OverlayService : Service() {
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when (key) {
             KEY_TOUCH_MODE -> applyTouchMode()
-            KEY_REFRESH_SEQ -> if (!minimized) renderPet()
+            KEY_REFRESH_SEQ -> if (!minimized) {
+                hideMenu()
+                renderPet()
+                refreshChestHint()
+            }
         }
     }
 
@@ -130,7 +153,9 @@ class OverlayService : Service() {
                 hideMenu()
                 return true
             }
-            if (!rootActive) {
+            // En modo accesibilidad el propio servicio ya cuenta este toque:
+            // no se suma dos veces.
+            if (touchMode != MODE_ACCESSIBILITY) {
                 triggerTap()
             }
             return true
@@ -158,9 +183,14 @@ class OverlayService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (petView == null && bubbleView == null) {
+            try {
+                Mobile.resetBitmapKnown()
+            } catch (_: Throwable) {
+            }
             if (minimized) addBubble() else addPetView()
         }
         applyTouchMode()
+        startChestHint()
         if (!minimized) renderPet()
         return START_NOT_STICKY
     }
@@ -191,13 +221,14 @@ class OverlayService : Service() {
         handler.removeCallbacksAndMessages(null)
         hideMenu()
         if (pinchView != null) endPinch(false)
-        stopRootWatcher()
+        stopAccessibilityPoller()
+        stopChestHint()
         removePetView()
         removeBubble()
-        compositeBitmap?.recycle()
-        compositeBitmap = null
+        // No se reciclan: alguna pudo entregarse a la vista y el GC las libera
+        // al vaciar la caché (recycle() sobre un bitmap en uso lanzaría).
+        bitmapCache.clear()
         compositeRevision = -1L
-        compositeKey = ""
         io.execute {
             try {
                 Mobile.stopLive()
@@ -227,6 +258,7 @@ class OverlayService : Service() {
         windowManager.addView(view, params)
         petView = view
         petParams = params
+        view.setChestReady(chestHintReady)
     }
 
     private fun removePetView() {
@@ -280,102 +312,86 @@ class OverlayService : Service() {
 
     private fun normalizeTouchMode(mode: String?): String = when (mode) {
         MODE_OUTSIDE -> MODE_OUTSIDE
-        MODE_ROOT -> MODE_ROOT
+        MODE_ACCESSIBILITY -> MODE_ACCESSIBILITY
         else -> MODE_PET
     }
 
     private fun applyTouchMode() {
         touchMode = normalizeTouchMode(settingsPrefs.getString(KEY_TOUCH_MODE, MODE_PET))
         updatePetWindowFlags()
-        if (touchMode == MODE_ROOT) {
-            startRootWatcher()
+        if (touchMode == MODE_ACCESSIBILITY) {
+            startAccessibilityPoller()
         } else {
-            stopRootWatcher()
+            stopAccessibilityPoller()
         }
     }
 
-    private fun startRootWatcher() {
-        if (destroyed || rootWatcher != null || rootStarting) return
-        rootStarting = true
+    // startAccessibilityPoller consume el contador del AccessibilityService
+    // (sin contenido: sólo "hubo un toque") y lo convierte en taps del pet.
+    private fun startAccessibilityPoller() {
+        if (destroyed || accessPoller != null) return
+        val poll = object : Runnable {
+            override fun run() {
+                if (destroyed || touchMode != MODE_ACCESSIBILITY) return
+                val n = try {
+                    TouchAccessibilityService.takePending()
+                } catch (_: Throwable) {
+                    0
+                }
+                for (i in 0 until n.coerceAtMost(MAX_POLL_TAPS)) {
+                    triggerTap()
+                }
+                handler.postDelayed(this, ACCESS_POLL_MS)
+            }
+        }
+        accessPoller = poll
+        handler.postDelayed(poll, ACCESS_POLL_MS)
+    }
+
+    private fun stopAccessibilityPoller() {
+        accessPoller?.let { handler.removeCallbacks(it) }
+        accessPoller = null
+    }
+
+    // startChestHint sondea el estado local de cofres (user/me reutilizado y
+    // activity-config) para el punto dorado del badge; no abre nada.
+    private fun startChestHint() {
+        if (destroyed || chestHintRunnable != null) return
+        val poll = object : Runnable {
+            override fun run() {
+                if (destroyed) return
+                refreshChestHint()
+                handler.postDelayed(this, CHEST_HINT_MS)
+            }
+        }
+        chestHintRunnable = poll
+        handler.post(poll)
+    }
+
+    private fun stopChestHint() {
+        chestHintRunnable?.let { handler.removeCallbacks(it) }
+        chestHintRunnable = null
+        setChestHint(false)
+    }
+
+    private fun refreshChestHint() {
+        if (destroyed) return
         io.execute {
-            val available = try {
-                RootTouchWatcher.suAvailable()
+            val view = try {
+                parseChests(Mobile.listChests())
             } catch (_: Throwable) {
-                false
+                null
             }
             handler.post {
-                rootStarting = false
-                if (destroyed || touchMode != MODE_ROOT) return@post
-                if (!available) {
-                    degradeRoot()
-                    return@post
-                }
-                var watcher: RootTouchWatcher? = null
-                val created = RootTouchWatcher(
-                    onPulse = { onRootPulse() },
-                    onExit = {
-                        handler.post {
-                            if (watcher != null && rootWatcher === watcher) {
-                                rootWatcher = null
-                                rootActive = false
-                                if (touchMode == MODE_ROOT) degradeRoot()
-                            }
-                        }
-                    }
-                )
-                watcher = created
-                rootWatcher = created
-                rootActive = true
-                io.execute {
-                    val started = try {
-                        created.start()
-                    } catch (_: Throwable) {
-                        false
-                    }
-                    if (!started) {
-                        handler.post {
-                            if (rootWatcher === created) {
-                                try {
-                                    created.stop()
-                                } catch (_: Throwable) {
-                                }
-                                rootWatcher = null
-                                rootActive = false
-                                if (touchMode == MODE_ROOT) degradeRoot()
-                            }
-                        }
-                    }
-                }
+                if (destroyed) return@post
+                setChestHint(view != null && view.chests.any { it.ready })
             }
         }
     }
 
-    private fun stopRootWatcher() {
-        val watcher = rootWatcher
-        rootWatcher = null
-        rootActive = false
-        if (watcher != null) {
-            try {
-                watcher.stop()
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    private fun degradeRoot() {
-        stopRootWatcher()
-        touchMode = MODE_PET
-        settingsPrefs.edit().putString(KEY_TOUCH_MODE, MODE_PET).apply()
-        updatePetWindowFlags()
-        handler.post {
-            Toast.makeText(applicationContext, getString(R.string.root_unavailable), Toast.LENGTH_LONG)
-                .show()
-        }
-    }
-
-    private fun onRootPulse() {
-        if (destroyed) return
-        triggerTap()
+    private fun setChestHint(ready: Boolean) {
+        chestHintReady = ready
+        petView?.setChestReady(ready)
     }
 
     private fun triggerTap() {
@@ -457,33 +473,64 @@ class OverlayService : Service() {
     }
 
     private fun renderPet() {
-        if (minimized) return
-        val view = petView ?: return
-        val params = petParams ?: return
-        val frame = try {
-            Mobile.renderCompositeIfNew(compositeRevision)
-        } catch (_: Throwable) {
+        if (minimized || destroyed) return
+        if (petView == null || petParams == null) return
+        if (renderPending) return
+        renderPending = true
+        // La composición Go (resolver capas, PNG, premultiplicado) es pesada:
+        // se ejecuta fuera del hilo principal y sólo la vista se toca en UI.
+        io.execute {
+            val frame = try {
+                Mobile.renderCompositeIfNew(compositeRevision)
+            } catch (_: Throwable) {
+                null
+            }
+            handler.post {
+                renderPending = false
+                if (!destroyed) applyFrame(frame)
+            }
+        }
+    }
+
+    private fun applyFrame(frame: CompositeFrame?) {
+        if (frame == null || minimized) {
+            scheduleNext(null)
             return
         }
-        val oldBmp = compositeBitmap
-        val png = frame.getPng()
-        if (png != null && png.isNotEmpty()) {
-            val rev = frame.getRevision()
-            val key = frame.getFrameKey().orEmpty()
-            if (compositeBitmap == null || rev != compositeRevision || key != compositeKey) {
+        val view = petView ?: return
+        val params = petParams ?: return
+        val key = frame.getFrameKey().orEmpty()
+        var bmp = bitmapCache[key]
+        if (bmp == null) {
+            val png = frame.getPng()
+            if (png != null && png.isNotEmpty()) {
                 val decoded = try {
                     BitmapFactory.decodeByteArray(png, 0, png.size)
                 } catch (_: Throwable) {
                     null
                 }
                 if (decoded != null) {
-                    compositeBitmap = decoded
-                    compositeRevision = rev
-                    compositeKey = key
+                    bitmapCache[key] = decoded
+                    bmp = decoded
+                    // Android ya tiene este Bitmap: Go no debe reenviar sus píxeles.
+                    try {
+                        Mobile.markBitmapKnown(key)
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }
-        val bmp = compositeBitmap ?: return
+        if (bmp == null) {
+            // Sin bitmap todavía: no marcar la revisión como consumida y pedir
+            // a Go que reenvíe los píxeles si creía que ya estaban aquí.
+            try {
+                Mobile.forgetBitmapKnown(key)
+            } catch (_: Throwable) {
+            }
+            scheduleNext(frame)
+            return
+        }
+        compositeRevision = frame.getRevision()
         val sf = frame.getScaleFactor().let { if (it.isFinite() && it > 0.0) it else 1.0 }
         val modeScale = if (frame.getResolutionMode() == "half") 0.5 else 1.0
         val nativeW = if (frame.getBaseWidth() > 0) {
@@ -541,12 +588,6 @@ class OverlayService : Service() {
         if (oldW != w || oldH != h || oldX != params.x || oldY != params.y) {
             try {
                 windowManager.updateViewLayout(view, params)
-            } catch (_: Throwable) {
-            }
-        }
-        if (oldBmp != null && oldBmp !== bmp) {
-            try {
-                oldBmp.recycle()
             } catch (_: Throwable) {
             }
         }
@@ -778,6 +819,9 @@ class OverlayService : Service() {
         view.findViewById<Button>(R.id.menuSync).setOnClickListener {
             syncNow(statusView)
         }
+        view.findViewById<Button>(R.id.menuChest).setOnClickListener {
+            showChestPanel()
+        }
         view.findViewById<Button>(R.id.menuClose).setOnClickListener {
             hideMenu()
             stopSelf()
@@ -795,12 +839,180 @@ class OverlayService : Service() {
 
     private fun hideMenu() {
         handler.removeCallbacks(menuRefreshRunnable)
+        hideChestPanel()
         val view = menuView ?: return
         menuView = null
         menuParams = null
         try {
             windowManager.removeView(view)
         } catch (_: Throwable) {
+        }
+    }
+
+    // showChestPanel abre un diálogo compacto sobre el propio overlay con el
+    // estado real de los cofres (ready = cooldown 0 y clics >= requeridos).
+    private fun showChestPanel() {
+        hideChestPanel()
+        val view = LayoutInflater.from(this)
+            .inflate(R.layout.overlay_chest, null) as LinearLayout
+        Fonts.apply(view, Fonts.find(filesDir, cacheDir))
+        val status = view.findViewById<TextView>(R.id.chestPanelStatus)
+        val left = view.findViewById<Button>(R.id.chestLeft)
+        val right = view.findViewById<Button>(R.id.chestRight)
+        val cancel = view.findViewById<Button>(R.id.chestCancel)
+        status.text = getString(R.string.chest_panel_loading)
+        left.isEnabled = false
+        right.isEnabled = false
+        left.setOnClickListener { confirmChestOpen("left", getString(R.string.chest_left)) }
+        right.setOnClickListener { confirmChestOpen("right", getString(R.string.chest_right)) }
+        cancel.setOnClickListener { hideChestPanel() }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        params.gravity = Gravity.TOP or Gravity.START
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val size = screenSize()
+        params.x = ((size.first - view.measuredWidth) / 2).coerceAtLeast(0)
+        params.y = ((size.second - view.measuredHeight) / 2).coerceAtLeast(0)
+        try {
+            windowManager.addView(view, params)
+        } catch (_: Throwable) {
+            return
+        }
+        chestView = view
+
+        io.execute {
+            val result = runCatching { Mobile.listChests() }
+            handler.post {
+                if (chestView !== view) return@post
+                val parsed = result.getOrNull()?.let { runCatching { describeChests(it) }.getOrNull() }
+                if (parsed != null) {
+                    status.text = parsed.first
+                    left.isEnabled = parsed.second
+                    right.isEnabled = parsed.third
+                } else {
+                    status.text = result.exceptionOrNull()?.let {
+                        getString(R.string.chest_panel_error, it.message ?: it.javaClass.simpleName)
+                    } ?: getString(R.string.gameplay_empty)
+                    left.isEnabled = false
+                    right.isEnabled = false
+                }
+            }
+        }
+    }
+
+    // describeChests convierte el JSON de ListChests en mensaje + si cada cofre
+    // está listo (sin abrir nada: sólo lectura local).
+    private fun describeChests(raw: String): Triple<String, Boolean, Boolean> {
+        val view = try {
+            parseChests(raw)
+        } catch (_: Throwable) {
+            return Triple(getString(R.string.gameplay_empty), false, false)
+        }
+        var leftReady = false
+        var rightReady = false
+        var wait = ""
+        var missing = ""
+        for (row in view.chests) {
+            if (row.ready) {
+                if (row.place == "right") rightReady = true else leftReady = true
+            } else {
+                if (wait.isEmpty() && row.remainingMs > 0L) wait = formatRemaining(row.remainingMs)
+                if (missing.isEmpty()) missing = row.missingClicks.toString()
+            }
+        }
+        val msg = when {
+            leftReady || rightReady -> getString(R.string.chest_panel_choose)
+            wait.isNotEmpty() -> getString(R.string.chest_panel_wait, "${getString(R.string.chest_cooldown, wait)}")
+            missing.isNotEmpty() -> getString(R.string.chest_panel_wait, "$missing clics")
+            else -> getString(R.string.gameplay_empty)
+        }
+        return Triple(msg, leftReady, rightReady)
+    }
+
+    private fun confirmChestOpen(place: String, name: String) {
+        hideChestPanel()
+        val view = LayoutInflater.from(this)
+            .inflate(R.layout.overlay_chest_confirm, null) as LinearLayout
+        Fonts.apply(view, Fonts.find(filesDir, cacheDir))
+        val message = view.findViewById<TextView>(R.id.chestConfirmText)
+        message.text = getString(R.string.chest_panel_confirm, name)
+        view.findViewById<Button>(R.id.chestConfirmOpen).setOnClickListener {
+            hideChestPanel()
+            openChest(place)
+        }
+        view.findViewById<Button>(R.id.chestConfirmCancel).setOnClickListener {
+            hideChestPanel()
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        params.gravity = Gravity.TOP or Gravity.START
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val size = screenSize()
+        params.x = ((size.first - view.measuredWidth) / 2).coerceAtLeast(0)
+        params.y = ((size.second - view.measuredHeight) / 2).coerceAtLeast(0)
+        try {
+            windowManager.addView(view, params)
+        } catch (_: Throwable) {
+            return
+        }
+        chestView = view
+    }
+
+    private fun hideChestPanel() {
+        val view = chestView ?: return
+        chestView = null
+        try {
+            windowManager.removeView(view)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // openChest escribe de verdad en el servidor: sólo se llega aquí desde la
+    // confirmación explícita del usuario en el diálogo del overlay.
+    private fun openChest(place: String) {
+        io.execute {
+            val result = runCatching { Mobile.openChest(place) }
+            handler.post {
+                val msg = result.fold(
+                    onSuccess = { raw ->
+                        val reward = runCatching { parseReward(raw) }.getOrNull()
+                        if (reward == null) {
+                            getString(R.string.chest_open_ok)
+                        } else {
+                            getString(
+                                R.string.chest_reward,
+                                reward.assetName,
+                                reward.assetType,
+                                reward.clickConsume
+                            )
+                        }
+                    },
+                    onFailure = {
+                        getString(R.string.chest_open_error, it.message ?: it.javaClass.simpleName)
+                    }
+                )
+                Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
+                if (!minimized) renderPet()
+            }
         }
     }
 
@@ -881,6 +1093,9 @@ class OverlayService : Service() {
         private var bitmap: Bitmap? = null
         private var bmpW = 0
         private var bmpH = 0
+        // dispW/dispH es la caja de reposo (base × ScaleFactor): el squash del
+        // tap se aplica sólo en la Matrix, así la ventana no cambia de tamaño
+        // en cada tick.
         private var dispW = 0
         private var dispH = 0
         private var scaleX = 1f
@@ -905,9 +1120,17 @@ class OverlayService : Service() {
         private var badgeDotD = 0f
         private var badgePad = 0f
         private var badgeGap = 0f
+        private var badgeBaseline = 0f
+        private var chestReady = false
 
         init {
             setWillNotDraw(false)
+        }
+
+        fun setChestReady(ready: Boolean) {
+            if (chestReady == ready) return
+            chestReady = ready
+            invalidate()
         }
 
         fun setFrame(
@@ -954,6 +1177,8 @@ class OverlayService : Service() {
             badgeGap = ts * 0.35f
             badgeW = (badgePad + badgeDotD + badgeGap + tw + badgePad).roundToInt()
             badgeH = (ts * 1.7f).roundToInt().coerceAtLeast(12)
+            val fm = textPaint.fontMetrics
+            badgeBaseline = badgeH / 2f - (fm.ascent + fm.descent) / 2f
         }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -986,9 +1211,17 @@ class OverlayService : Service() {
             }
             val cy = badgeH / 2f
             canvas.drawCircle(badgeLeft + badgePad + badgeDotD / 2f, cy, badgeDotD / 2f, dotPaint)
-            val fm = textPaint.fontMetrics
-            val baseline = cy - (fm.ascent + fm.descent) / 2f
-            canvas.drawText(badgeText, badgeLeft + badgePad + badgeDotD + badgeGap, baseline, textPaint)
+            if (chestReady) {
+                // Punto dorado sutil en la esquina del badge: hay un cofre listo.
+                dotPaint.color = Color.rgb(255, 200, 64)
+                canvas.drawCircle(badgeLeft + badgeW - badgeDotD * 0.35f, badgeDotD * 0.35f, badgeDotD * 0.35f, dotPaint)
+            }
+            canvas.drawText(
+                badgeText,
+                badgeLeft + badgePad + badgeDotD + badgeGap,
+                badgeBaseline,
+                textPaint
+            )
 
             val petX = (viewW - dispW) / 2f
             val petY = badgeH.toFloat()
@@ -1013,6 +1246,10 @@ class OverlayService : Service() {
         private const val KEY_REFRESH_SEQ = "refresh_seq"
         private const val MODE_PET = "pet"
         private const val MODE_OUTSIDE = "outside"
-        private const val MODE_ROOT = "root"
+        private const val MODE_ACCESSIBILITY = "accessibility"
+        private const val ACCESS_POLL_MS = 250L
+        private const val MAX_POLL_TAPS = 10
+        private const val CHEST_HINT_MS = 30000L
+        private const val MAX_BITMAPS = 8
     }
 }

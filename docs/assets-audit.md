@@ -415,7 +415,22 @@ tablas; algunas con transformación `glyf/loca` de WOFF2 y otras con `CFF `):
   - Pinch en overlay temporal `MATCH_PARENT` (un dedo dentro y otro fuera),
     minimizar a burbuja y restaurar.
   - Selector de personajes/accesorios/emotes/cofres y cooldown visual.
-  - Toque global opcional: `ACTION_OUTSIDE` sin root y modo root `evdev`
-    reutilizando `internal/input` (sólo detección de actividad).
+  - Toque global opcional: `ACTION_OUTSIDE` sin permisos extra y modo global
+    experimental sin root vía `AccessibilityService` (sólo contador de
+    toques); Android nunca usa `evdev`.
   - Fuente personalizada si es viable: evaluar WOFF2→TTF en Go puro
     (empezando por CFF o glifos TrueType) o fallback a fuentes del sistema.
+
+### 9.5c Revisión de nitidez y rendimiento del compuesto (Bloque D, Paso 3)
+
+- `Compose` reduce capas con filtro de caja ponderado por alfa (no
+  nearest-neighbor), así que una capa 560×560 compuesta a 280×280 (modo
+  `half`) o al lienzo base conserva detalle en vez de producir dientes.
+- El fallback sin catálogo usa el PNG completo (560×560), no el recorte al
+  bbox que sí usa el render legacy: el lienzo base no se encoge.
+- Las dimensiones del compuesto no dependen de `ScaleFactor`: `native` es
+  560×560 y `half` 280×280 para una skin de 560×560; `ScaleFactor` sólo escala
+  al dibujar en Android (`base × ScaleFactor`, con mínimo 1 px).
+- El catálogo `appearance_asset.json` se parsea una sola vez por proceso y
+  `Root` (caché compartida en `internal/assetcache`); el índice de nombres del
+  BYO-EXE también se construye una vez.

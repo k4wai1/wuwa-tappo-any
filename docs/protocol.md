@@ -514,8 +514,9 @@ Detalles de normalización y reglas de UI verificados:
   - Minimizar a burbuja y restaurar.
   - Selector de personajes, accesorios, emotes y cofres; fuente personalizada
     si es viable.
-  - Toque global opcional: `ACTION_OUTSIDE` sin root y modo root reutilizando
-    `internal/input` (`evdev`), manteniendo solo detección de actividad.
+  - Toque global opcional: `ACTION_OUTSIDE` sin permisos extra y modo global
+    experimental sin root vía `AccessibilityService` que sólo cuenta toques
+    (Android no usa `evdev`).
 
 ### 9.5 Hallazgos finos de gameplay (Bloque B)
 
@@ -590,16 +591,23 @@ Detalles de normalización y reglas de UI verificados:
     (~1e9–1e12) normalizados a ms y `0`/`null` como sin cofre/cooldown.
 - **Toques (Android, apagado por defecto)**:
   - `Solo pet`: único modo por defecto; sin flags globales.
-  - `Toque externo` sin root: `FLAG_NOT_TOUCH_MODAL` +
+  - `Toque externo` sin permisos extra: `FLAG_NOT_TOUCH_MODAL` +
     `FLAG_WATCH_OUTSIDE_TOUCH`; Android entrega un único `ACTION_OUTSIDE` por
     gesto fuera del pet (sin coordenadas ni streaming); se ignora mientras hay
     menú o pinza abiertos y depende del OEM.
-  - `Global (root, opcional)`: sólo activación explícita; ejecuta `su` +
-    `getevent -l /dev/input/event*` y lee únicamente pulsos
-    `EV_KEY`/`BTN_TOUCH` con valor `1`, descartando códigos de tecla y
-    coordenadas (nunca se loguean). Si `su` o `getevent` fallan se degrada a
-    `Solo pet` con aviso y se persiste `touch_mode=pet`. Con root activo, el
-    toque sobre el pet no se cuenta dos veces.
+  - `Global (Experimental · Accesibilidad)`: sin root. Un
+    `AccessibilityService` mínimo (`TouchAccessibilityService`,
+    `canRetrieveWindowContent="false"`, sin leer texto, vistas, contraseñas ni
+    coordenadas) sólo incrementa un contador genérico ante eventos de
+    interacción configurados (`typeTouchInteractionStart|typeViewClicked|
+    typeViewLongClicked`) con debounce de 300 ms; el overlay lo consume cada
+    250 ms. Si el servicio no está activo se avisa y se abre el ajuste de
+    accesibilidad; puede no funcionar en todos los dispositivos o versiones
+    de Android. Con el modo global activo, el toque directo sobre el pet no se
+    cuenta dos veces.
+  - **Sin root**: Android no ejecuta `su`, no lee `/dev/input` ni `getevent`;
+    `internal/input` (`evdev`, `//go:build linux`) queda sólo para escritorio
+    Linux.
 - **Render del overlay**: consume `RenderCompositeIfNew(revision)`; sólo
   decodifica el PNG compuesto cuando cambia la revisión/clave lógica, cachea
   capas ya decodificadas en Go y aplica la deformación física con `Matrix`
@@ -662,3 +670,76 @@ Detalles de normalización y reglas de UI verificados:
   `GET /api/frontend/user/me` sigue devolviendo HTTP 401 `10002`, por lo que
   el umbral se confirmó leyendo el bundle y `available_clicks` real sigue
   pendiente de un token válido. No se ejecutó `chest-open` real.
+
+### 9.8 Paso 3/5 del Bloque D — latencia al equipar y fluidez/nitidez del overlay
+
+- **Causa raíz de la latencia al equipar** (auditoría, no suposición):
+  1. `EquipCharacter`/`EquipAccessory`/`UnequipAccessory` llamaban a
+     `session.LoadClient`, que hace `user/me` extra, y luego a
+     `reloadLocalSpriteLocked`.
+  2. `assetcache.New` se creaba de nuevo en cada tick de render (y cada
+     `reloadLocalSpriteLocked`) y re-leía/re-parseaba los 720 013 B de
+     `appearance_asset.json` en un mapa Go: era el coste dominante por tick
+     (~80–100 ms medidos en escritorio; más en móvil).
+  3. `lookupBase` hacía `ReadDir` del directorio de assets por cada URL que no
+     estaba en caché local (272 skins × 6 capas = miles de listados bajo el
+     mutex del Store).
+  4. Tras equipar, la UI volvía a `refreshGameplay`: placeholder
+     "Cargando catálogo…", `user/me` + `bags/list` + `activity-config`,
+     re-parseo del JSON y re-inflado de 272+135 filas en el hilo de UI.
+- **Arreglos Go**:
+  - `assetcache`: catálogo parseado compartido por `Root` (se reutiliza el mapa
+    en memoria; sólo se re-parsea si cambia tamaño/mtime) e índice en memoria
+    de los nombres del BYO-EXE (`InvalidateBaseIndex` tras extraer).
+  - `mobile`: un único `Store` reutilizado por el puente; bolsa de la tienda
+    memorizada 90 s y `user/me` reutilizado 45 s en listados; equipar usa
+    `session.LoadTokenClient` (sin `user/me` extra), actualiza el estado local
+    al instante y pre-calienta en segundo plano los frames del personaje
+    equipado (idle/press/blink).
+  - Android: tras equipar sólo se repintan las filas existentes
+    (`updateAppearanceSelection`), sin placeholder ni recarga de cofres.
+- **Causa raíz del pixelado**: el compuesto usa el lienzo base del PNG (560×560
+  en los assets reales) y Android lo dibuja con `FILTER_BITMAP_FLAG`; el
+  problema real era que `Compose` reducía capas con muestreo *nearest-neighbor*
+  (un píxel por bloque) y que el fallback sin catálogo usaba el PNG recortado
+  al bbox (480×331 en vez de 560×560). Ahora `Compose` usa filtro de caja
+  (promedio ponderado por alfa) al reducir y el fallback conserva el lienzo
+  completo. Un sprite 560×560 da bitmap `560×560` en `native` y `280×280` en
+  `half`; el tamaño mostrado es `base × ScaleFactor` en ambos modos
+  (p. ej. 280 px a escala 0.5), con mínimo 1 px.
+- **Fluidez del overlay (Android)**: `renderCompositeIfNew` se ejecuta ahora en
+  el hilo de E/S (no en el de UI) y los `Bitmap` compuestos se cachean por
+  `frameKey` (LRU de 8): al hacer tap o animar no se vuelven a cruzar píxeles
+  por JNI ni se re-decodifica el PNG. `MarkBitmapKnown`/`ForgetBitmapKnown`
+  sincronizan con Go qué claves ya tiene Android; `PetView` reutiliza `Paint`
+  y `Matrix` y no asigna dentro de `onDraw`.
+- **Medición local** (escritorio, assets reales 560×560): el tick de render sin
+  cambio de frame pasó de ~85–115 ms a ~0,2 ms; el primer render (~1,3 s)
+  queda oculto tras la extracción inicial y ahora comparte parseo entre
+  llamadas.
+
+### 9.9 Paso 4/5 del Bloque D — Android sin root, toques globales y cofres en el overlay
+
+- **Cero root**: se eliminó `RootTouchWatcher` (ejecutaba `su -c "getevent -l
+  /dev/input/event*"`). `android/` y `mobile/` ya no contienen `su`, `getevent`
+  ni lecturas de `/dev/input`; `internal/input` (`evdev`, `//go:build linux`)
+  queda sólo para escritorio Linux.
+- **Tres modos de toque**: `Solo pet` (por defecto), `Toque externo`
+  (`FLAG_WATCH_OUTSIDE_TOUCH`/`ACTION_OUTSIDE`, sin permisos extra) y `Global
+  (Experimental · Accesibilidad)`.
+- **Servicio de accesibilidad mínimo**: `TouchAccessibilityService` con
+  `canRetrieveWindowContent="false"` en
+  `res/xml/accessibility_service_config.xml`; sólo escucha
+  `typeTouchInteractionStart|typeViewClicked|typeViewLongClicked`, no lee
+  texto/vistas/contraseñas/coordenadas y reduce los eventos a un contador con
+  debounce de 300 ms que el overlay consume cada 250 ms. La UI avisa de que
+  puede no funcionar en todos los dispositivos o versiones de Android y de que
+  nunca lee lo que se escribe. Declararlo en el manifest puede impedir
+  actualizar encima del APK anterior.
+- **Cofres en el overlay**: el menú flotante añade `Abrir cofre`, que lista el
+  estado real (`ListChests`) y deja elegir izquierdo/derecho sólo si
+  `ready = cooldown == 0 && available_clicks >= required_clicks`; si no, muestra
+  cuántos clics faltan o el tiempo de espera restante. La apertura requiere
+  confirmación compacta sobre el propio overlay y usa `OpenChest` (escritura
+  real sólo tras confirmar). El badge del pet muestra un punto dorado sutil
+  cuando al menos un cofre está listo (sondeo cada 30 s, sin abrir nada).

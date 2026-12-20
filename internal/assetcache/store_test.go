@@ -507,3 +507,110 @@ func TestParseActivityConfigDefaults(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDiskCatalogParsedOncePerRoot(t *testing.T) {
+	root := t.TempDir()
+	catalog := `{"character_skin":{"1":{"url":"character/a.png"}}}`
+	path := filepath.Join(root, appearanceAssetFile)
+	if err := os.WriteFile(path, []byte(catalog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	first, err := New(Config{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := first.Lookup(KindCharacter, "1"); !ok {
+		t.Fatal("el primer Store debe cargar el catálogo")
+	}
+	// Mismo tamaño/mtime pero contenido inválido: si el segundo Store
+	// re-parseara el archivo, el catálogo fallaría y quedaría vacío.
+	invalid := strings.Repeat("#", len(catalog))
+	if err := os.WriteFile(path, []byte(invalid), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	second, err := New(Config{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := second.Lookup(KindCharacter, "1"); !ok {
+		t.Fatal("el segundo Store debe reutilizar el catálogo ya parseado en memoria")
+	}
+	// Si el archivo cambia de verdad (tamaño), se re-parsea.
+	if err := os.WriteFile(path, []byte(catalog+" "), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	third, err := New(Config{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := third.Lookup(KindCharacter, "1"); !ok {
+		t.Fatal("tras cambiar el archivo en disco debe re-parsear el catálogo válido")
+	}
+}
+
+func TestEnsureCatalogReusesSharedParseWithoutNetwork(t *testing.T) {
+	root := t.TempDir()
+	host := "https://assets.example.invalid"
+	meta := catalogMeta{AssetsHost: host, AssetsJSONTs: 7}
+	if err := writeFileAtomic(filepath.Join(root, appearanceAssetFile),
+		[]byte(`{"character_skin":{"9":{"url":"character/z.png"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rawMeta, _ := json.Marshal(meta)
+	if err := os.WriteFile(filepath.Join(root, catalogMetaFile), rawMeta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int32
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		hits.Add(1)
+		return nil, errors.New("red prohibida")
+	})}
+	st, err := New(Config{Root: root, HTTPClient: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := st.EnsureCatalog(context.Background(), host, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.FromCache || hits.Load() != 0 {
+		t.Fatalf("debe venir de la caché compartida sin red: %+v hits=%d", status, hits.Load())
+	}
+}
+
+func TestLookupBaseIndexesEmbeddedAssetsOnce(t *testing.T) {
+	InvalidateBaseIndex()
+	t.Cleanup(InvalidateBaseIndex)
+	base := t.TempDir()
+	assets := filepath.Join(base, "assets")
+	if err := os.MkdirAll(assets, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(assets, "role_1501_1001_body_1-hAgyAGyx.png")
+	if err := os.WriteFile(file, testPNG(t, 4, 4), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := lookupBase(base, "character/role_1501_1001_body_1.png")
+	if !ok || got != file {
+		t.Fatalf("lookupBase = %q ok=%v, quiero %q", got, ok, file)
+	}
+	// InvalidateBaseIndex hace visibles archivos nuevos sin reiniciar.
+	other := filepath.Join(assets, "role_1603_1005_body_1-hAsh0001.png")
+	if err := os.WriteFile(other, testPNG(t, 4, 4), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := lookupBase(base, "character/role_1603_1005_body_1.png"); ok {
+		t.Fatal("el índice antiguo no debe ver el archivo nuevo")
+	}
+	InvalidateBaseIndex()
+	if got, ok := lookupBase(base, "character/role_1603_1005_body_1.png"); !ok || got != other {
+		t.Fatalf("tras invalidar = %q ok=%v", got, ok)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	_ "image/png"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k4wai1/wuwa-tappo-any/internal/assetcache"
@@ -44,6 +45,9 @@ type CompositeFrame struct {
 	Animating bool
 	// NextBlinkMs es el tiempo hasta el próximo parpadeo programado.
 	NextBlinkMs int64
+	// BitmapKnown indica que Android ya tiene el Bitmap de FrameKey (no hace
+	// falta cruzar Pix/Png por JNI otra vez).
+	BitmapKnown bool
 }
 
 type compositeMeta struct {
@@ -95,6 +99,45 @@ func RenderComposite() (*CompositeFrame, error) {
 func RenderCompositeIfNew(sinceRevision int64) (*CompositeFrame, error) {
 	return renderComposite(false, sinceRevision)
 }
+
+// MarkBitmapKnown registra que Android ya tiene el Bitmap de frameKey: los
+// siguientes frames con la misma clave no vuelven a cruzar píxeles por JNI.
+func MarkBitmapKnown(frameKey string) {
+	if frameKey == "" {
+		return
+	}
+	bitmapKeysMu.Lock()
+	knownBitmapKeys[frameKey] = true
+	bitmapKeysMu.Unlock()
+}
+
+// ResetBitmapKnown olvida los bitmaps que Android tenía: se llama al crear un
+// overlay nuevo, porque el proceso sobrevive pero la caché de Bitmaps no.
+func ResetBitmapKnown() {
+	bitmapKeysMu.Lock()
+	knownBitmapKeys = map[string]bool{}
+	bitmapKeysMu.Unlock()
+}
+
+// ForgetBitmapKnown marca que Android ya no conserva el Bitmap de frameKey
+// (p. ej. al expulsarlo de su LRU), para volver a enviarlo cuando haga falta.
+func ForgetBitmapKnown(frameKey string) {
+	if frameKey == "" {
+		return
+	}
+	bitmapKeysMu.Lock()
+	delete(knownBitmapKeys, frameKey)
+	bitmapKeysMu.Unlock()
+}
+
+// knownBitmapKeys son las claves cuyo Bitmap ya vive en Android (acotado por
+// las claves lógicas posibles: idle/press*/blink por resolución). Tiene su
+// propio candado: estas llamadas llegan desde el hilo de UI de Android y no
+// deben esperar a un render largo que retiene mu.
+var (
+	bitmapKeysMu    sync.Mutex
+	knownBitmapKeys = map[string]bool{}
+)
 
 func renderComposite(alwaysBitmap bool, sinceRevision int64) (*CompositeFrame, error) {
 	mu.Lock()
@@ -149,31 +192,59 @@ func renderComposite(alwaysBitmap bool, sinceRevision int64) (*CompositeFrame, e
 		NextBlinkMs:    st.NextBlinkInMs,
 	}
 	if alwaysBitmap || sinceRevision < 0 || f.Revision != sinceRevision {
-		pngBytes, pix, err := b.compositeBytesLocked(meta.key, img)
-		if err != nil {
-			return nil, err
+		bitmapKeysMu.Lock()
+		known := knownBitmapKeys[meta.key]
+		bitmapKeysMu.Unlock()
+		if !alwaysBitmap && known {
+			f.BitmapKnown = true
+		} else {
+			pngBytes, pix, err := b.compositeBytesLocked(meta.key, img)
+			if err != nil {
+				return nil, err
+			}
+			f.Pix = pix
+			f.Png = pngBytes
 		}
-		f.Pix = pix
-		f.Png = pngBytes
 	}
 	return f, nil
 }
 
 func (b *bridge) compositeBytesLocked(key string, img *image.NRGBA) ([]byte, []byte, error) {
-	if b.compositePNGKey != key || b.compositePNGBytes == nil {
-		pngBytes, err := pet.EncodePNG(img)
+	pngBytes, ok := b.pngCache[key]
+	if !ok {
+		encoded, err := pet.EncodePNG(img)
 		if err != nil {
 			return nil, nil, err
 		}
-		b.compositePNGKey = key
-		b.compositePNGBytes = pngBytes
+		b.cachePNGKeyLocked(key, encoded)
+		pngBytes = encoded
 	}
 	if b.compositePixKey != key || b.compositePixBytes == nil {
 		pix := pet.PremultipliedRGBA(img)
 		b.compositePixKey = key
 		b.compositePixBytes = pix
 	}
-	return b.compositePNGBytes, b.compositePixBytes, nil
+	return pngBytes, b.compositePixBytes, nil
+}
+
+// cachePNGKeyLocked guarda el PNG de un frameKey con un tope pequeño (idle,
+// press1..3, blink…): el bitmap no cambia entre ticks de la misma acción.
+func (b *bridge) cachePNGKeyLocked(key string, pngBytes []byte) {
+	const maxPNGEntries = 8
+	if b.pngCache == nil {
+		b.pngCache = make(map[string][]byte)
+	}
+	if _, ok := b.pngCache[key]; !ok {
+		b.pngOrder = append(b.pngOrder, key)
+	}
+	b.pngCache[key] = pngBytes
+	for len(b.pngOrder) > maxPNGEntries {
+		oldest := b.pngOrder[0]
+		b.pngOrder = b.pngOrder[1:]
+		if oldest != key {
+			delete(b.pngCache, oldest)
+		}
+	}
 }
 
 // RenderCompositePNG devuelve sólo el PNG del frame compuesto actual.
@@ -250,48 +321,45 @@ func (b *bridge) loadComposeLayersLocked(ctx context.Context, st pet.State) (lay
 	if b.hasUser && b.cfg.ScaleFactor >= 0 {
 		charID := firstAssetID(b.user.Character)
 		if charID != "" {
-			base, err := b.cfg.AssetsDirPath()
-			if err == nil {
-				store, errStore := assetcache.New(assetcache.Config{BaseDir: base})
-				if errStore == nil {
-					if entry, ok := store.Lookup(assetcache.KindCharacter, charID); ok {
-						resolved, rerr := store.ResolveCharacterLayers(ctx, charID, st.BodyAction, st.HeadAction)
-						if rerr == nil && len(resolved) == 2 {
-							var ls []pet.ComposeLayer
-							okAll := true
-							for _, rl := range resolved {
-								img, derr := b.decodeCachedPNGLocked(rl.Asset.Path)
-								if derr != nil {
-									okAll = false
-									break
-								}
-								name := "body"
-								if strings.HasPrefix(rl.Layer, "head") {
-									name = "head"
-								}
-								ls = append(ls, pet.ComposeLayer{Name: name, Image: img, Z: 2})
-								parts = append(parts, rl.Layer+":"+rl.URL)
+			store, errStore := b.assetsStoreLocked()
+			if errStore == nil {
+				if entry, ok := store.Lookup(assetcache.KindCharacter, charID); ok {
+					resolved, rerr := store.ResolveCharacterLayers(ctx, charID, st.BodyAction, st.HeadAction)
+					if rerr == nil && len(resolved) == 2 {
+						var ls []pet.ComposeLayer
+						okAll := true
+						for _, rl := range resolved {
+							img, derr := b.decodeCachedPNGLocked(rl.Asset.Path)
+							if derr != nil {
+								okAll = false
+								break
 							}
-							if okAll && len(ls) == 2 {
-								baseW = ls[0].Image.Bounds().Dx()
-								baseH = ls[0].Image.Bounds().Dy()
-								accID := firstAssetID(b.user.Accessory)
-								if accID != "" && accID != "0" {
-									if accAsset, _, aerr := store.ResolveAccessory(ctx, accID); aerr == nil {
-										if accImg, derr := b.decodeCachedPNGLocked(accAsset.Path); derr == nil {
-											ls = append(ls, pet.ComposeLayer{
-												Name:    "accessory",
-												Image:   accImg,
-												Z:       3,
-												OffsetX: entry.OffsetX,
-												OffsetY: entry.OffsetY,
-											})
-											parts = append(parts, "acc:"+accID)
-										}
+							name := "body"
+							if strings.HasPrefix(rl.Layer, "head") {
+								name = "head"
+							}
+							ls = append(ls, pet.ComposeLayer{Name: name, Image: img, Z: 2})
+							parts = append(parts, rl.Layer+":"+rl.URL)
+						}
+						if okAll && len(ls) == 2 {
+							baseW = ls[0].Image.Bounds().Dx()
+							baseH = ls[0].Image.Bounds().Dy()
+							accID := firstAssetID(b.user.Accessory)
+							if accID != "" && accID != "0" {
+								if accAsset, _, aerr := store.ResolveAccessory(ctx, accID); aerr == nil {
+									if accImg, derr := b.decodeCachedPNGLocked(accAsset.Path); derr == nil {
+										ls = append(ls, pet.ComposeLayer{
+											Name:    "accessory",
+											Image:   accImg,
+											Z:       3,
+											OffsetX: entry.OffsetX,
+											OffsetY: entry.OffsetY,
+										})
+										parts = append(parts, "acc:"+accID)
 									}
 								}
-								return ls, baseW, baseH, parts, true, nil
 							}
+							return ls, baseW, baseH, parts, true, nil
 						}
 					}
 				}
@@ -299,11 +367,15 @@ func (b *bridge) loadComposeLayersLocked(ctx context.Context, st pet.State) (lay
 		}
 	}
 	// Fallback procedural/sprite local sin catálogo de capas.
-	if b.sprite == nil {
+	base := b.spriteFull
+	if base == nil {
+		base = b.sprite
+	}
+	if base == nil {
 		return nil, 0, 0, nil, false, errors.New("mobile: sprite no inicializado")
 	}
-	bw, bh := b.sprite.Bounds().Dx(), b.sprite.Bounds().Dy()
-	ls := []pet.ComposeLayer{{Name: "body", Image: b.sprite, Z: 2}}
+	bw, bh := base.Bounds().Dx(), base.Bounds().Dy()
+	ls := []pet.ComposeLayer{{Name: "body", Image: base, Z: 2}}
 	parts = []string{"fallback", b.spriteSrc}
 	return ls, bw, bh, parts, false, nil
 }

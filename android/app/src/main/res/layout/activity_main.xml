@@ -152,10 +152,10 @@
                 android:textSize="14sp" />
 
             <RadioButton
-                android:id="@+id/touchRoot"
+                android:id="@+id/touchAccessibility"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/touch_mode_root"
+                android:text="@string/touch_mode_accessibility"
                 android:textColor="@color/brown"
                 android:textSize="14sp" />
         </RadioGroup>

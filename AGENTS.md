@@ -7,7 +7,7 @@ Repositorio abierto: `github.com/k4wai1/wuwa-tappo-any`.
 1. **Solo Go (lógica) + shell nativo mínimo en Android.** Prohibido Rust, Node.js, Electron, Tauri, WebView o CGO innecesario. Toda la lógica, red, Socket.IO, extracción, caché de assets, física y render del pet vive en Go puro (`mobile/`, exportado con `gomobile bind`). En Android solo se permite un shell nativo mínimo en Kotlin+XML (`android/`) para `WindowManager` overlay, `<intent-filter>` de `wuwa-buddy://auth/callback`, selector SAF del `.exe` y gestos táctiles.
 2. **Ingeniería inversa primero:** No inventar endpoints, headers, firmas ni payloads de Kuro Games. Todo contrato de `internal/api` debe venir documentado en `docs/protocol.md` a partir de la inspección del instalador/binario `1.0.6`.
 3. **Privacidad y simplicidad de input:** Solo se detecta *actividad* de teclado/mouse (nunca capturar, guardar ni loguear qué tecla o carácter se pulsó).
-4. **Linux universal:** Usar `evdev` (`/dev/input/event*`) para detectar actividad tanto en X11 (Openbox) como en Wayland (Sway). Si faltan permisos en `/dev/input`, mostrar un error claro indicando añadir el usuario al grupo `input`. Entorno de escritorio en desarrollo: **mangowc (Wayland)**.
+4. **Linux universal:** Usar `evdev` (`/dev/input/event*`) para detectar actividad tanto en X11 (Openbox) como en Wayland (Sway). Si faltan permisos en `/dev/input`, mostrar un error claro indicando añadir el usuario al grupo `input`. Entorno de escritorio en desarrollo: **mangowc (Wayland)**. Android es **100 % sin root**: no ejecuta `su`, no lee `/dev/input` ni `getevent`; `internal/input` se mantiene exclusivamente para Linux escritorio (`//go:build linux`).
 5. **Escalado obligatorio:** Toda la UI de escritorio (ventana, hitboxes, chip/sprites y fuentes) DEBE multiplicarse por un único `ScaleFactor` configurable (`0.5` por defecto, rango `0.25`–`2.0`).
 6. **Sin HTTP por cada tap:** `internal/core` acumula eventos en memoria y sincroniza por lotes con `internal/api`.
 7. **Arquitectura desacoplada:** `internal/api` y `internal/core` deben ser Go puro (sin imports gráficos ni de input) para portear directo a Android.
@@ -25,14 +25,14 @@ Repositorio abierto: `github.com/k4wai1/wuwa-tappo-any`.
 - `docs/assets-inventory.md`: inventario solo con metadatos de los 131 assets (tipos, dimensiones, RAM RGBA estimada).
 - `docs/assets-audit.md`: auditoría de qué viene en el `.exe`, qué se descarga tras login y qué descarga el updater, con recomendación de `internal/assetcache`.
 - `internal/extractor/`: extracción BYO-EXE en Go puro (NSIS LZMA, Brotli, `DirSink` y `manifest.json`).
-- `internal/input/`: Listener `evdev` en Linux (`//go:build linux`).
+- `internal/input/`: Listener `evdev` en Linux (`//go:build linux`; solo escritorio, Android no lo usa).
 - `internal/session/`: Sesión Kuro, preparación live y cliente WebSocket `cr`.
 - `internal/assetcache/`: Caché híbrida de assets (base BYO-EXE + CDN oficial bajo demanda).
 - `internal/pet/`: Física y estado de la mascota; `ScaledSize`/`ClampScaleFactor`.
 - `cmd/cli/`: Cliente headless para probar login y sync sin ventana.
 - `cmd/desktop/`: UI ligera en Go respetando `ScaleFactor`.
 - `mobile/`: Puente Go puro exportable con `gomobile bind` (login web, BYO-EXE, sync de assets, live, taps y frames renderizados del pet). Tests unitarios en Go normal.
-- `android/`: Shell Android nativo mínimo (Kotlin+XML, sin AndroidX/Compose/WebView) que consume `android/app/libs/wuwatappo.aar`; pantalla principal y `OverlayService` (`TYPE_APPLICATION_OVERLAY`, arrastre/pinch/tap/menú).
+- `android/`: Shell Android nativo mínimo (Kotlin+XML, sin AndroidX/Compose/WebView) que consume `android/app/libs/wuwatappo.aar`; pantalla principal y `OverlayService` (`TYPE_APPLICATION_OVERLAY`, arrastre/pinch/tap/menú, cofres), 100 % sin root (modo global opcional vía `AccessibilityService` mínimo que solo cuenta toques).
 - `assets/`: Paleta hexadecimal y recursos extraídos de `1.0.6`.
 - `.github/workflows/build.yml`: Compilación automática en GitHub (tests, Linux y APK Android con gomobile+Gradle).
 

@@ -7,10 +7,13 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/k4wai1/wuwa-tappo-any/internal/api"
+	"github.com/k4wai1/wuwa-tappo-any/internal/config"
 	"github.com/k4wai1/wuwa-tappo-any/internal/pet"
 )
 
@@ -125,6 +128,162 @@ func TestComposeZIndexMixedResolutionsMobile(t *testing.T) {
 	}
 	if c := img.NRGBAAt(2, 45); c.G != 255 || c.R != 0 {
 		t.Fatalf("cabeza debe estar sobre cuerpo fuera del accesorio: %+v", c)
+	}
+}
+
+// setupCompositeSprite monta un catálogo mínimo con una skin cuyas capas
+// cuerpo/cabeza son 560×560 (el tamaño real de los PNG de Kuro) y la deja
+// equipada en el puente.
+func setupCompositeSprite(t *testing.T) {
+	t.Helper()
+	data := t.TempDir()
+	cache := t.TempDir()
+	root := filepath.Join(cache, "cache", config.AppDirName, "assets")
+	if err := os.MkdirAll(filepath.Join(root, "character"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writePNG := func(name string) {
+		img := image.NewNRGBA(image.Rect(0, 0, 560, 560))
+		for y := 180; y < 500; y++ {
+			for x := 75; x < 541; x++ {
+				img.SetNRGBA(x, y, color.NRGBA{R: 120, G: 200, B: 180, A: 255})
+			}
+		}
+		f, err := os.Create(filepath.Join(root, "character", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(f, img); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePNG("body.png")
+	writePNG("head.png")
+	catalog := `{"character_skin":{"800":{"url":"character/body.png","offset_x":-2,"offset_y":16,` +
+		`"body1":{"url":"character/body.png"},"body2":{"url":"character/body.png"},` +
+		`"body3":{"url":"character/body.png"},"head1":{"url":"character/head.png"},` +
+		`"head2":{"url":"character/head.png"}}}}`
+	if err := os.WriteFile(filepath.Join(root, "appearance_asset.json"), []byte(catalog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = StopLive() })
+	if err := Init(data, cache); err != nil {
+		t.Fatal(err)
+	}
+	var u api.User
+	if err := json.Unmarshal([]byte(`{"id":1,"cuid":"c","nickname":"n","character":{"asset_id":800}}`), &u); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	b.user = u
+	b.hasUser = true
+	b.pet.SetScaleFactor(0.5)
+	b.lastFrame = time.Now()
+	mu.Unlock()
+}
+
+func TestRenderCompositeNativeVsHalfDimensions560(t *testing.T) {
+	setupCompositeSprite(t)
+	if err := SetResolutionMode("native"); err != nil {
+		t.Fatal(err)
+	}
+	native, err := RenderComposite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if native.BaseWidth != 560 || native.BaseHeight != 560 {
+		t.Fatalf("base = %dx%d, quiero 560x560", native.BaseWidth, native.BaseHeight)
+	}
+	if native.Width != 560 || native.Height != 560 {
+		t.Fatalf("native = %dx%d, quiero 560x560", native.Width, native.Height)
+	}
+	if err := SetResolutionMode("half"); err != nil {
+		t.Fatal(err)
+	}
+	half, err := RenderComposite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if half.Width != 280 || half.Height != 280 {
+		t.Fatalf("half = %dx%d, quiero 280x280", half.Width, half.Height)
+	}
+	// El tamaño mostrado en Android es base × ScaleFactor, independiente del
+	// modo de resolución: mitad sólo cambia la resolución del bitmap.
+	const sf = 0.5
+	if disp := int32(math.Round(float64(native.BaseWidth) * sf)); disp != 280 {
+		t.Fatalf("mostrado a sf=0.5 = %d, quiero 280", disp)
+	}
+	if half.BaseWidth != native.BaseWidth || half.BaseHeight != native.BaseHeight {
+		t.Fatalf("base half = %dx%d, quiero la misma que native %dx%d",
+			half.BaseWidth, half.BaseHeight, native.BaseWidth, native.BaseHeight)
+	}
+}
+
+func TestBitmapKnownSkipsPixelTransfer(t *testing.T) {
+	setupCompositeSprite(t)
+	ResetBitmapKnown()
+	t.Cleanup(ResetBitmapKnown)
+	first, err := RenderCompositeIfNew(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.BitmapKnown || len(first.Png) == 0 {
+		t.Fatalf("primer frame debe traer píxeles: known=%v png=%d", first.BitmapKnown, len(first.Png))
+	}
+	MarkBitmapKnown(first.FrameKey)
+	// Un tap cambia de frame (press): llegan píxeles nuevos.
+	mu.Lock()
+	b.pet.TriggerTap(1)
+	b.lastFrame = time.Now()
+	mu.Unlock()
+	press, err := RenderCompositeIfNew(first.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if press.FrameKey == first.FrameKey || press.BitmapKnown || len(press.Png) == 0 {
+		t.Fatalf("press = %q known=%v png=%d", press.FrameKey, press.BitmapKnown, len(press.Png))
+	}
+	MarkBitmapKnown(press.FrameKey)
+	// Pasada la animación vuelve al idle: misma clave ya conocida, así que no
+	// debe cruzar píxeles aunque la revisión sea nueva.
+	mu.Lock()
+	b.lastFrame = time.Now().Add(-300 * time.Millisecond)
+	mu.Unlock()
+	again, err := RenderCompositeIfNew(press.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.FrameKey != first.FrameKey {
+		t.Fatalf("frame = %q, quiero volver a %q", again.FrameKey, first.FrameKey)
+	}
+	if !again.BitmapKnown || len(again.Png) != 0 || len(again.Pix) != 0 {
+		t.Fatalf("clave conocida no debe cruzar píxeles: known=%v png=%d pix=%d",
+			again.BitmapKnown, len(again.Png), len(again.Pix))
+	}
+	// Si Android la olvidó, Go debe reenviarla.
+	ForgetBitmapKnown(first.FrameKey)
+	mu.Lock()
+	b.pet.TriggerTap(1)
+	b.lastFrame = time.Now()
+	mu.Unlock()
+	_, _ = RenderCompositeIfNew(again.Revision)
+	mu.Lock()
+	b.lastFrame = time.Now().Add(-300 * time.Millisecond)
+	mu.Unlock()
+	fresh, err := RenderCompositeIfNew(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.FrameKey != first.FrameKey {
+		t.Fatalf("frame = %q, quiero %q", fresh.FrameKey, first.FrameKey)
+	}
+	if fresh.BitmapKnown || len(fresh.Png) == 0 {
+		t.Fatalf("tras ForgetBitmapKnown debe reenviar los píxeles: known=%v png=%d",
+			fresh.BitmapKnown, len(fresh.Png))
 	}
 }
 

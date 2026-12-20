@@ -36,7 +36,7 @@ class MainActivity : Activity() {
     private lateinit var touchModeGroup: RadioGroup
     private lateinit var touchPet: RadioButton
     private lateinit var touchOutside: RadioButton
-    private lateinit var touchRoot: RadioButton
+    private lateinit var touchAccessibility: RadioButton
 
     private val io = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
@@ -90,7 +90,7 @@ class MainActivity : Activity() {
         touchModeGroup = findViewById(R.id.touchModeGroup)
         touchPet = findViewById(R.id.touchPet)
         touchOutside = findViewById(R.id.touchOutside)
-        touchRoot = findViewById(R.id.touchRoot)
+        touchAccessibility = findViewById(R.id.touchAccessibility)
 
         findViewById<Button>(R.id.loginButton).setOnClickListener { startLogin() }
         findViewById<Button>(R.id.syncButton).setOnClickListener { syncAssets() }
@@ -180,7 +180,7 @@ class MainActivity : Activity() {
             if (suppressTouch) return@setOnCheckedChangeListener
             val mode = when (checkedId) {
                 R.id.touchOutside -> MODE_OUTSIDE
-                R.id.touchRoot -> MODE_ROOT
+                R.id.touchAccessibility -> MODE_ACCESSIBILITY
                 else -> MODE_PET
             }
             selectTouchMode(mode)
@@ -205,7 +205,7 @@ class MainActivity : Activity() {
         suppressTouch = true
         when (mode) {
             MODE_OUTSIDE -> touchOutside.isChecked = true
-            MODE_ROOT -> touchRoot.isChecked = true
+            MODE_ACCESSIBILITY -> touchAccessibility.isChecked = true
             else -> touchPet.isChecked = true
         }
         suppressTouch = false
@@ -234,18 +234,14 @@ class MainActivity : Activity() {
 
     private fun selectTouchMode(mode: String) {
         settingsPrefs.edit().putString(KEY_TOUCH_MODE, mode).apply()
-        if (mode != MODE_ROOT) return
-        io.execute {
-            val ok = RootTouchWatcher.suAvailable()
-            if (!ok) {
-                runOnUiThread {
-                    if (settingsPrefs.getString(KEY_TOUCH_MODE, MODE_PET) == MODE_ROOT) {
-                        settingsPrefs.edit().putString(KEY_TOUCH_MODE, MODE_PET).apply()
-                        syncTouchSelection()
-                        toast(getString(R.string.root_unavailable))
-                    }
-                }
-            }
+        if (mode != MODE_ACCESSIBILITY) return
+        // Sin root: el modo global depende de que el usuario active el servicio
+        // de accesibilidad en los ajustes del sistema.
+        if (TouchAccessibilityService.isConnected()) return
+        toast(getString(R.string.accessibility_off))
+        try {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } catch (_: Throwable) {
         }
     }
 
@@ -267,12 +263,37 @@ class MainActivity : Activity() {
         }
     }
 
+    // refreshAppearanceQuick repinta sólo personajes/accesorios reutilizando la
+    // bolsa y el catálogo en memoria de Go (sin recargar cofres ni mostrar el
+    // placeholder): equipar un personaje no debe dejar la UI en "Cargando".
+    private fun refreshAppearanceQuick() {
+        if (!ready) return
+        io.execute {
+            val chars = runCatching { Mobile.listCharacters() }
+            val accs = runCatching { Mobile.listAccessories() }
+            runOnUiThread {
+                updateAppearanceSelection(characterList, chars, true)
+                updateAppearanceSelection(accessoryList, accs, false)
+                refreshStatus()
+            }
+        }
+    }
+
+    private val appearanceRows = HashMap<LinearLayout, HashMap<Long, AppearanceRowUi>>()
+
+    private class AppearanceRowUi(
+        val label: TextView,
+        val action: Button
+    )
+
     private fun populateAppearance(
         container: LinearLayout,
         result: Result<String>,
         isCharacter: Boolean
     ) {
         container.removeAllViews()
+        val rowsByID = HashMap<Long, AppearanceRowUi>()
+        appearanceRows[container] = rowsByID
         val raw = result.getOrElse { t ->
             showSectionMessage(
                 container,
@@ -298,47 +319,87 @@ class MainActivity : Activity() {
             val item = inflater.inflate(R.layout.item_equip, container, false)
             val label = item.findViewById<TextView>(R.id.itemLabel)
             val action = item.findViewById<Button>(R.id.itemAction)
-            val status = when {
-                row.locked -> getString(R.string.locked_action)
-                row.selected -> getString(R.string.equipped_action)
-                else -> getString(R.string.unlocked_action)
-            }
-            val text = buildString {
-                append(row.name.ifEmpty { "#${row.id}" })
-                if (row.rarity.isNotEmpty()) append(" · ").append(row.rarity)
-                if (row.universal) append(" · universal")
-                append(" · ").append(status)
-                if (row.favorite) append(" · ★")
-            }
-            label.text = text
-            when {
-                row.locked || row.id <= 0L -> {
-                    action.isEnabled = false
-                    action.text = getString(R.string.locked_action)
-                }
-                isCharacter -> {
-                    if (row.selected) {
-                        action.isEnabled = false
-                        action.text = getString(R.string.equipped_action)
-                    } else {
-                        action.isEnabled = true
-                        action.text = getString(R.string.equip_action)
-                        action.setOnClickListener { equipCharacter(row.id) }
-                    }
-                }
-                row.selected -> {
-                    action.isEnabled = true
-                    action.text = getString(R.string.unequip_action)
-                    action.setOnClickListener { unequipAccessory() }
-                }
-                else -> {
-                    action.isEnabled = true
-                    action.text = getString(R.string.equip_action)
-                    action.setOnClickListener { equipAccessory(row.id) }
-                }
-            }
+            applyRowState(label, action, row, isCharacter)
+            rowsByID[row.id] = AppearanceRowUi(label, action)
             applyFontToView(item)
             container.addView(item)
+        }
+    }
+
+    // applyRowState sólo actualiza texto/estado y listener de una fila: equipar
+    // no debe re-inflar cientos de vistas en el hilo de UI.
+    private fun applyRowState(
+        label: TextView,
+        action: Button,
+        row: AppearanceRow,
+        isCharacter: Boolean
+    ) {
+        val status = when {
+            row.locked -> getString(R.string.locked_action)
+            row.selected -> getString(R.string.equipped_action)
+            else -> getString(R.string.unlocked_action)
+        }
+        label.text = buildString {
+            append(row.name.ifEmpty { "#${row.id}" })
+            if (row.rarity.isNotEmpty()) append(" · ").append(row.rarity)
+            if (row.universal) append(" · universal")
+            append(" · ").append(status)
+            if (row.favorite) append(" · ★")
+        }
+        when {
+            row.locked || row.id <= 0L -> {
+                action.isEnabled = false
+                action.text = getString(R.string.locked_action)
+                action.setOnClickListener(null)
+            }
+            isCharacter -> {
+                if (row.selected) {
+                    action.isEnabled = false
+                    action.text = getString(R.string.equipped_action)
+                    action.setOnClickListener(null)
+                } else {
+                    action.isEnabled = true
+                    action.text = getString(R.string.equip_action)
+                    action.setOnClickListener { equipCharacter(row.id) }
+                }
+            }
+            row.selected -> {
+                action.isEnabled = true
+                action.text = getString(R.string.unequip_action)
+                action.setOnClickListener { unequipAccessory() }
+            }
+            else -> {
+                action.isEnabled = true
+                action.text = getString(R.string.equip_action)
+                action.setOnClickListener { equipAccessory(row.id) }
+            }
+        }
+    }
+
+    // updateAppearanceSelection repinta sólo las filas cuyo estado cambió
+    // (la equipada antes y la equipada ahora) reutilizando las vistas.
+    private fun updateAppearanceSelection(
+        container: LinearLayout,
+        result: Result<String>,
+        isCharacter: Boolean
+    ) {
+        val raw = result.getOrElse { return }
+        val rows = try {
+            parseAppearanceList(raw)
+        } catch (_: Throwable) {
+            return
+        }
+        val rowsByID = appearanceRows[container]
+        if (rowsByID == null || rows.size != rowsByID.size) {
+            populateAppearance(container, result, isCharacter)
+            return
+        }
+        for (row in rows) {
+            val ui = rowsByID[row.id] ?: run {
+                populateAppearance(container, result, isCharacter)
+                return
+            }
+            applyRowState(ui.label, ui.action, row, isCharacter)
         }
     }
 
@@ -351,7 +412,7 @@ class MainActivity : Activity() {
                 bumpOverlayRefresh()
                 runOnUiThread {
                     toast(getString(R.string.equip_character_ok))
-                    refreshGameplay()
+                    refreshAppearanceQuick()
                 }
             } catch (t: Throwable) {
                 runOnUiThread {
@@ -371,7 +432,7 @@ class MainActivity : Activity() {
                 bumpOverlayRefresh()
                 runOnUiThread {
                     toast(getString(R.string.equip_accessory_ok))
-                    refreshGameplay()
+                    refreshAppearanceQuick()
                 }
             } catch (t: Throwable) {
                 runOnUiThread {
@@ -391,7 +452,7 @@ class MainActivity : Activity() {
                 bumpOverlayRefresh()
                 runOnUiThread {
                     toast(getString(R.string.unequip_accessory_ok))
-                    refreshGameplay()
+                    refreshAppearanceQuick()
                 }
             } catch (t: Throwable) {
                 runOnUiThread {
@@ -745,6 +806,6 @@ class MainActivity : Activity() {
         private const val KEY_REFRESH_SEQ = "refresh_seq"
         private const val MODE_PET = "pet"
         private const val MODE_OUTSIDE = "outside"
-        private const val MODE_ROOT = "root"
+        private const val MODE_ACCESSIBILITY = "accessibility"
     }
 }

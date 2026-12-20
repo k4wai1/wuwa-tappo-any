@@ -45,7 +45,8 @@ data class ChestRow(
     val nextTimeMs: Long,
     val remainingMs: Long,
     val ready: Boolean,
-    val visualCooldownMs: Long
+    val visualCooldownMs: Long,
+    val missingClicks: Long
 )
 
 data class ChestsView(
@@ -68,7 +69,8 @@ fun parseChests(raw: String): ChestsView {
                     nextTimeMs = o.optLong("next_time_ms", 0L),
                     remainingMs = o.optLong("remaining_ms", 0L),
                     ready = o.optBoolean("ready", false),
-                    visualCooldownMs = o.optLong("visual_cooldown_ms", 0L)
+                    visualCooldownMs = o.optLong("visual_cooldown_ms", 0L),
+                    missingClicks = o.optLong("missing_clicks", 0L)
                 )
             )
         }

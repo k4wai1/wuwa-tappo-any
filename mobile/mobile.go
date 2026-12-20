@@ -121,19 +121,34 @@ type bridge struct {
 	cfg       config.Config
 	sprite    *image.NRGBA
 	spriteSrc string
-	pet       *pet.Pet
-	lastFrame time.Time
-	lastTotal int64
+	// spriteFull es el PNG sin recortar (560×560) para el compositor: el
+	// recorte de sprite sólo sirve al render legacy, no debe encoger la base.
+	spriteFull *image.NRGBA
+	pet        *pet.Pet
+	lastFrame  time.Time
+	lastTotal  int64
+	// store reutiliza el catálogo ya parseado entre llamadas (cada tick).
+	store *assetcache.Store
+	// bagCache/bagAt memorizan la bolsa reciente para no repetir bags/list en
+	// cada tap de Equipar; userAt limita las llamadas a user/me.
+	bagCache []api.BagItem
+	bagAt    time.Time
+	userAt   time.Time
+	// epoch sube en cada Init para que el pre-calentado en segundo plano de un
+	// estado anterior se detenga en vez de tocar el nuevo.
+	epoch int64
 
 	resolutionMode    pet.ResolutionMode
 	compositeCache    *pet.Cache
 	layerCache        *pet.Cache
 	compositeRevision int64
 	lastCompositeKey  string
-	compositePNGKey   string
-	compositePNGBytes []byte
 	compositePixKey   string
 	compositePixBytes []byte
+	// pngCache guarda el PNG por frameKey (acotado) para no re-codificar al
+	// volver de press a idle.
+	pngCache map[string][]byte
+	pngOrder []string
 
 	hasUser bool
 	user    api.User
@@ -188,7 +203,6 @@ func Init(dataDir, cacheDir string) error {
 			return err
 		}
 	}
-
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -199,6 +213,7 @@ func Init(dataDir, cacheDir string) error {
 	p := pet.New(pet.Config{ScaleFactor: cfg.ScaleFactor, Frames: 4})
 
 	mu.Lock()
+	prevEpoch := b.epoch
 	b = bridge{
 		inited:    true,
 		dataDir:   dataDir,
@@ -208,10 +223,12 @@ func Init(dataDir, cacheDir string) error {
 		spriteSrc: "procedural",
 		pet:       p,
 		lastFrame: time.Now(),
+		epoch:     prevEpoch + 1,
 
 		resolutionMode: pet.ResolutionNative,
 		compositeCache: pet.NewCache(64, 64<<20),
 		layerCache:     pet.NewCache(16, 128<<20),
+		pngCache:       make(map[string][]byte),
 	}
 	b.reloadLocalSpriteLocked()
 	mu.Unlock()
@@ -300,7 +317,9 @@ func CompleteWebLogin(callbackURL string) error {
 	mu.Lock()
 	b.user = user
 	b.hasUser = true
+	b.userAt = time.Now()
 	b.reloadLocalSpriteLocked()
+	b.dropAssetsStoreLocked()
 	mu.Unlock()
 	return nil
 }
@@ -381,6 +400,7 @@ func Me() (*UserInfo, error) {
 	mu.Lock()
 	b.user = user
 	b.hasUser = true
+	b.userAt = time.Now()
 	b.reloadLocalSpriteLocked()
 	mu.Unlock()
 	ui := userInfo(user)
@@ -409,6 +429,7 @@ func ExtractExe(exePath string, skipFonts bool) (*ExtractResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	assetcache.InvalidateBaseIndex()
 	var warnings []string
 	if res.Verification.Warning != "" {
 		warnings = append(warnings, res.Verification.Warning)
@@ -416,6 +437,7 @@ func ExtractExe(exePath string, skipFonts bool) (*ExtractResult, error) {
 	warnings = append(warnings, res.Warnings...)
 	mu.Lock()
 	b.reloadLocalSpriteLocked()
+	b.dropAssetsStoreLocked()
 	mu.Unlock()
 	return &ExtractResult{
 		Sha256:             res.Verification.SHA256,
@@ -529,6 +551,7 @@ func SyncActiveAssets() (*AssetResult, error) {
 	mu.Lock()
 	b.user = user
 	b.hasUser = true
+	b.userAt = time.Now()
 	b.reloadLocalSpriteLocked()
 	mu.Unlock()
 
@@ -601,6 +624,7 @@ func StartLive() error {
 	b.engDone = done
 	b.hasUser = true
 	b.user = live.User
+	b.userAt = time.Now()
 	b.lastTotal = int64(live.User.TotalClickCount)
 	b.reloadLocalSpriteLocked()
 	mu.Unlock()
@@ -758,25 +782,54 @@ func RenderPet() (*Frame, error) {
 	return &f, nil
 }
 
+// assetsStoreLocked devuelve el Store de assets reutilizando el catálogo ya
+// parseado; sólo lo recrea si cambian los directorios de datos/caché.
+func (b *bridge) assetsStoreLocked() (*assetcache.Store, error) {
+	if b.store != nil {
+		return b.store, nil
+	}
+	base, err := b.cfg.AssetsDirPath()
+	if err != nil {
+		return nil, err
+	}
+	root, err := assetsCacheRoot(b.cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	store, err := assetcache.New(assetcache.Config{Root: root, BaseDir: base})
+	if err != nil {
+		return nil, err
+	}
+	b.store = store
+	return store, nil
+}
+
+// dropAssetsStoreLocked descarta el Store en memoria (tras cambiar el catálogo).
+func (b *bridge) dropAssetsStoreLocked() {
+	b.store = nil
+	b.compositeCache.Clear()
+	b.layerCache.Clear()
+	b.pngCache = make(map[string][]byte)
+	b.pngOrder = nil
+}
+
 func (b *bridge) reloadLocalSpriteLocked() {
-	img, src, err := b.loadLocalSpriteLocked()
+	img, full, src, err := b.loadLocalSpriteLocked()
 	if err != nil {
 		b.sprite = proceduralSprite()
+		b.spriteFull = b.sprite
 		b.spriteSrc = "procedural"
 		return
 	}
 	b.sprite = img
+	b.spriteFull = full
 	b.spriteSrc = src
 }
 
-func (b *bridge) loadLocalSpriteLocked() (*image.NRGBA, string, error) {
-	base, err := b.cfg.AssetsDirPath()
+func (b *bridge) loadLocalSpriteLocked() (*image.NRGBA, *image.NRGBA, string, error) {
+	store, err := b.assetsStoreLocked()
 	if err != nil {
-		return nil, "", err
-	}
-	store, err := assetcache.New(assetcache.Config{BaseDir: base})
-	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	var (
 		asset assetcache.Asset
@@ -807,24 +860,24 @@ func (b *bridge) loadLocalSpriteLocked() (*image.NRGBA, string, error) {
 		}
 	}
 	if !found {
-		return nil, "", errors.New("no hay PNG de personaje en caché local")
+		return nil, nil, "", errors.New("no hay PNG de personaje en caché local")
 	}
 	return decodeSpriteAsset(asset)
 }
 
-func decodeSpriteAsset(asset assetcache.Asset) (*image.NRGBA, string, error) {
+func decodeSpriteAsset(asset assetcache.Asset) (*image.NRGBA, *image.NRGBA, string, error) {
 	f, err := os.Open(asset.Path)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	defer f.Close()
 	img, _, err := image.Decode(f)
 	if err != nil {
-		return nil, "", fmt.Errorf("PNG %s: %w", asset.RelPath, err)
+		return nil, nil, "", fmt.Errorf("PNG %s: %w", asset.RelPath, err)
 	}
 	nrgba := toNRGBA(img)
 	cropped := cropNRGBA(nrgba, maxInt(4, minInt(nrgba.Bounds().Dx(), nrgba.Bounds().Dy())/80))
-	return cropped, fmt.Sprintf("%s %s", asset.Source, filepath.Base(asset.RelPath)), nil
+	return cropped, nrgba, fmt.Sprintf("%s %s", asset.Source, filepath.Base(asset.RelPath)), nil
 }
 
 func toNRGBA(src image.Image) *image.NRGBA {

@@ -136,6 +136,17 @@ func drawComposeLayer(dst *image.NRGBA, l ComposeLayer, modeScale float64) {
 	W, H := dst.Bounds().Dx(), dst.Bounds().Dy()
 	ox := int(math.Round(l.OffsetX * modeScale))
 	oy := int(math.Round(l.OffsetY * modeScale))
+	// Box filter por eje: cuando la capa es mayor que el lienzo (o se compone a
+	// mitad) se promedia el bloque fuente en vez de tomar un solo píxel, para
+	// no perder detalle ni producir aliasing duro.
+	fx, fy := float64(sw)/float64(W), float64(sh)/float64(H)
+	stepX, stepY := 1, 1
+	if fx > 1.5 {
+		stepX = int(math.Round(fx))
+	}
+	if fy > 1.5 {
+		stepY = int(math.Round(fy))
+	}
 	for y := 0; y < H; y++ {
 		ly := y - oy
 		if ly < 0 || ly >= H {
@@ -158,15 +169,49 @@ func drawComposeLayer(dst *image.NRGBA, l ComposeLayer, modeScale float64) {
 			} else if sx >= sb.Max.X {
 				sx = sb.Max.X - 1
 			}
-			si := sy*src.Stride + sx*4
-			sa := src.Pix[si+3]
+			r, g, bl, sa := sampleAverage(src, sx, sy, stepX, stepY)
 			if sa == 0 {
 				continue
 			}
 			di := y*dst.Stride + x*4
-			blendNRGBA(dst.Pix[di:di+4], src.Pix[si], src.Pix[si+1], src.Pix[si+2], sa)
+			blendNRGBA(dst.Pix[di:di+4], r, g, bl, sa)
 		}
 	}
+}
+
+// sampleAverage promedia un bloque stepX×stepY (ponderado por alfa) para
+// reducir con un filtro de caja en lugar de nearest-neighbor.
+func sampleAverage(src *image.NRGBA, sx, sy, stepX, stepY int) (uint8, uint8, uint8, uint8) {
+	sb := src.Bounds()
+	if stepX <= 1 && stepY <= 1 {
+		si := sy*src.Stride + sx*4
+		return src.Pix[si], src.Pix[si+1], src.Pix[si+2], src.Pix[si+3]
+	}
+	var rSum, gSum, bSum, aSum int
+	var n int
+	for by := 0; by < stepY; by++ {
+		yy := sy + by
+		if yy >= sb.Max.Y {
+			break
+		}
+		for bx := 0; bx < stepX; bx++ {
+			xx := sx + bx
+			if xx >= sb.Max.X {
+				break
+			}
+			si := yy*src.Stride + xx*4
+			a := int(src.Pix[si+3])
+			rSum += int(src.Pix[si]) * a
+			gSum += int(src.Pix[si+1]) * a
+			bSum += int(src.Pix[si+2]) * a
+			aSum += a
+			n++
+		}
+	}
+	if n == 0 || aSum == 0 {
+		return 0, 0, 0, 0
+	}
+	return uint8((rSum + aSum/2) / aSum), uint8((gSum + aSum/2) / aSum), uint8((bSum + aSum/2) / aSum), uint8((aSum + n/2) / n)
 }
 
 func toNRGBA(src image.Image) *image.NRGBA {
@@ -189,28 +234,35 @@ func toNRGBA(src image.Image) *image.NRGBA {
 }
 
 func blendNRGBA(dst []byte, r, g, b, a uint8) {
-	sa := float64(a) / 255
-	da := float64(dst[3]) / 255
+	if a == 0 {
+		return
+	}
+	if a == 255 {
+		dst[0], dst[1], dst[2], dst[3] = r, g, b, 255
+		return
+	}
+	da := uint32(dst[3])
 	if da == 0 {
 		dst[0], dst[1], dst[2], dst[3] = r, g, b, a
 		return
 	}
-	outA := sa + da*(1-sa)
-	if outA <= 0 {
+	sa := uint32(a)
+	dstA := da * (255 - sa) / 255
+	outA := sa + dstA
+	if outA == 0 {
 		return
 	}
-	wS := sa / outA
-	wD := da * (1 - sa) / outA
-	dst[0] = uint8(math.Round(float64(r)*wS + float64(dst[0])*wD))
-	dst[1] = uint8(math.Round(float64(g)*wS + float64(dst[1])*wD))
-	dst[2] = uint8(math.Round(float64(b)*wS + float64(dst[2])*wD))
-	dst[3] = uint8(math.Round(outA * 255))
+	dst[0] = uint8((uint32(r)*sa + uint32(dst[0])*dstA) / outA)
+	dst[1] = uint8((uint32(g)*sa + uint32(dst[1])*dstA) / outA)
+	dst[2] = uint8((uint32(b)*sa + uint32(dst[2])*dstA) / outA)
+	dst[3] = uint8(outA)
 }
 
 // EncodePNG serializa un bitmap compuesto a PNG.
 func EncodePNG(img image.Image) ([]byte, error) {
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&buf, img); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil

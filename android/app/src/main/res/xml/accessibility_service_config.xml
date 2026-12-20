@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Configuración mínima del servicio de accesibilidad (modo Global experimental).
+  Privacidad estricta: sin contenido de ventanas, sin textos, sin vistas, sin
+  coordenadas. Sólo tipos de evento de interacción genéricos; el servicio los
+  reduce a un contador con debounce.
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeTouchInteractionStart|typeViewClicked|typeViewLongClicked"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/accessibility_service_description"
+    android:notificationTimeout="300"
+    android:settingsActivity="com.k4wai1.wuwatappo.MainActivity" />

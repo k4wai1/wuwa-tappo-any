@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -162,5 +163,119 @@ func TestOpenChestPreventedWithoutClicksOrCooldown(t *testing.T) {
 	var reward map[string]any
 	if err := json.Unmarshal([]byte(raw), &reward); err != nil || reward["asset_name"] != "Happy" {
 		t.Fatalf("recompensa = %v (%v)", reward, err)
+	}
+}
+
+// countServer cuenta las peticiones reales que recibe el puente.
+type countServer struct {
+	mu   sync.Mutex
+	hits map[string]int
+}
+
+func (cs *countServer) hit(path string) int {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.hits[path]
+}
+
+func (cs *countServer) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cs.mu.Lock()
+		if cs.hits == nil {
+			cs.hits = map[string]int{}
+		}
+		cs.hits[r.URL.Path]++
+		cs.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/frontend/user/me":
+			_, _ = w.Write([]byte(`{"code":0,"message":"","data":{"id":1,"cuid":"c","nickname":"n","total_click_count":10,"total_click_consume":2,"character":{"asset_id":800},"accessory":{"asset_id":0}}}`))
+		case "/api/frontend/bags/list":
+			_, _ = w.Write([]byte(`{"code":0,"message":"","data":[` +
+				`{"asset_id":800,"asset_name":"A","asset_type":"character_skin","rarity":"epic","role_id":"1603","quantity":1},` +
+				`{"asset_id":801,"asset_name":"B","asset_type":"character_skin","rarity":"rare","role_id":"1604","quantity":1},` +
+				`{"asset_id":1603,"asset_name":"Acc","asset_type":"accessory","rarity":"rare","role_id":"0","quantity":1}]}`))
+		case "/api/frontend/user/me/appearance":
+			_, _ = w.Write([]byte(`{"code":0,"message":"","data":{}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+}
+
+func TestEquipCharacterReusesBagAndUpdatesLocalState(t *testing.T) {
+	cs := &countServer{}
+	srv := httptest.NewServer(cs.handler())
+	defer srv.Close()
+	setupBridgeWithServer(t, srv)
+
+	first, err := ListCharacters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs.hit("/api/frontend/bags/list") != 1 {
+		t.Fatalf("bags/list tras primer listado = %d", cs.hit("/api/frontend/bags/list"))
+	}
+	if _, err := EquipCharacter(801); err != nil {
+		t.Fatal(err)
+	}
+	if cs.hit("/api/frontend/user/me/appearance") != 1 {
+		t.Fatalf("appearance = %d, quiero 1", cs.hit("/api/frontend/user/me/appearance"))
+	}
+	// Equipar no debe repetir bags/list ni user/me: usa el catálogo/bolsa en
+	// memoria y el usuario local.
+	if cs.hit("/api/frontend/bags/list") != 1 || cs.hit("/api/frontend/user/me") != 1 {
+		t.Fatalf("equipar repitió red: bags=%d me=%d",
+			cs.hit("/api/frontend/bags/list"), cs.hit("/api/frontend/user/me"))
+	}
+	second, err := ListCharacters()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs.hit("/api/frontend/bags/list") != 1 {
+		t.Fatalf("el listado tras equipar re-descargó la bolsa (bags=%d)",
+			cs.hit("/api/frontend/bags/list"))
+	}
+	var before, after listItemsResponse
+	if err := json.Unmarshal([]byte(first), &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(second), &after); err != nil {
+		t.Fatal(err)
+	}
+	if before.SelectedCharacterID != "800" || after.SelectedCharacterID != "801" {
+		t.Fatalf("selección local = %q -> %q, quiero 800 -> 801",
+			before.SelectedCharacterID, after.SelectedCharacterID)
+	}
+	selected := 0
+	for _, it := range after.Items {
+		if it.Selected {
+			selected++
+			if int64(it.AssetID) != 801 {
+				t.Fatalf("selected = %d, quiero 801", it.AssetID)
+			}
+		}
+	}
+	if selected != 1 {
+		t.Fatalf("items seleccionados = %d, quiero 1", selected)
+	}
+}
+
+func TestBagCacheInvalidatedAfterChestOpen(t *testing.T) {
+	cs := &chestServer{total: 2000, consume: 0, serverMs: 500}
+	srv := httptest.NewServer(cs.handler())
+	defer srv.Close()
+	setupBridgeWithServer(t, srv)
+	if _, err := ListChests(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenChest("left"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	empty := b.bagCache == nil
+	mu.Unlock()
+	if !empty {
+		t.Fatal("abrir un cofre debe invalidar la bolsa memorizada")
 	}
 }

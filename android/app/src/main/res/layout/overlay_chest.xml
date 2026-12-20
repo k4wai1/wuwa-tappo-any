@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:background="@drawable/card_bg"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/chest_panel_title"
+        android:textColor="@color/brown_dark"
+        android:textSize="15sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/chestPanelStatus"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:maxWidth="240dp"
+        android:textColor="@color/brown"
+        android:textSize="13sp" />
+
+    <Button
+        android:id="@+id/chestLeft"
+        style="@style/PaletteButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:minWidth="180dp"
+        android:text="@string/chest_left" />
+
+    <Button
+        android:id="@+id/chestRight"
+        style="@style/PaletteButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:minWidth="180dp"
+        android:text="@string/chest_right" />
+
+    <Button
+        android:id="@+id/chestCancel"
+        style="@style/PaletteButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:minWidth="180dp"
+        android:text="@string/chest_panel_cancel" />
+</LinearLayout>

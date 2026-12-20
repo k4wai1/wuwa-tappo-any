@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"time"
 
 	"github.com/k4wai1/wuwa-tappo-any/internal/api"
 	"github.com/k4wai1/wuwa-tappo-any/internal/assetcache"
+	"github.com/k4wai1/wuwa-tappo-any/internal/pet"
 	"github.com/k4wai1/wuwa-tappo-any/internal/session"
 )
 
@@ -80,8 +82,64 @@ func (b *bridge) loadUserAndClient(ctx context.Context) (*api.Client, api.User, 
 	mu.Lock()
 	b.user = user
 	b.hasUser = true
+	b.userAt = time.Now()
 	mu.Unlock()
 	return client, user, nil
+}
+
+// bagTTL es cuánto se reutiliza la bolsa reciente entre pantallas/taps.
+const bagTTL = 90 * time.Second
+
+// meTTL es cuánto se reutiliza user/me para listados (no para escrituras).
+const meTTL = 45 * time.Second
+
+// bagList devuelve la bolsa reutilizando la copia reciente si es válida: pulsar
+// Equipar no debe repetir POST bags/list (ni su parseo) cada vez. La lista se
+// ordena una sola vez y se comparte en modo lectura.
+func (b *bridge) bagList(ctx context.Context, client *api.Client) ([]api.BagItem, error) {
+	mu.Lock()
+	if b.bagCache != nil && time.Since(b.bagAt) < bagTTL {
+		items := b.bagCache
+		mu.Unlock()
+		return items, nil
+	}
+	mu.Unlock()
+	items, err := client.BagsList(ctx)
+	if err != nil {
+		return nil, err
+	}
+	api.SortBagItemsByCollect(items)
+	mu.Lock()
+	b.bagCache = items
+	b.bagAt = time.Now()
+	mu.Unlock()
+	return items, nil
+}
+
+// invalidateBagLocked descarta la bolsa memorizada (tras abrir cofres o
+// recargar a mano), para que la próxima lista pida datos frescos.
+func (b *bridge) invalidateBagLocked() {
+	b.bagCache = nil
+	b.bagAt = time.Time{}
+}
+
+// clientWithUser devuelve un cliente y el usuario local, reutilizando user/me
+// si es reciente (ttl) y pidiéndolo sólo cuando toca.
+func (b *bridge) clientWithUser(ctx context.Context, ttl time.Duration) (*api.Client, api.User, error) {
+	mu.Lock()
+	if !b.inited {
+		mu.Unlock()
+		return nil, api.User{}, errors.New("mobile: llama a Init primero")
+	}
+	cfg := b.cfg
+	if b.hasUser && ttl > 0 && time.Since(b.userAt) < ttl {
+		user := b.user
+		mu.Unlock()
+		_, client, err := session.LoadTokenClient(ctx, cfg)
+		return client, user, err
+	}
+	mu.Unlock()
+	return b.loadUserAndClient(ctx)
 }
 
 func filterItems(items []api.BagItem, assetType string, selectedID int64) []ItemView {
@@ -106,15 +164,14 @@ func filterItems(items []api.BagItem, assetType string, selectedID int64) []Item
 func ListCharacters() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	client, _, err := b.loadUserAndClient(ctx)
+	client, _, err := b.clientWithUser(ctx, meTTL)
 	if err != nil {
 		return "", err
 	}
-	items, err := client.BagsList(ctx)
+	items, err := b.bagList(ctx, client)
 	if err != nil {
 		return "", err
 	}
-	api.SortBagItemsByCollect(items)
 	mu.Lock()
 	charID, _, _ := b.selectedIDsLocked()
 	mu.Unlock()
@@ -130,15 +187,14 @@ func ListCharacters() (string, error) {
 func ListAccessories() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	client, _, err := b.loadUserAndClient(ctx)
+	client, _, err := b.clientWithUser(ctx, meTTL)
 	if err != nil {
 		return "", err
 	}
-	items, err := client.BagsList(ctx)
+	items, err := b.bagList(ctx, client)
 	if err != nil {
 		return "", err
 	}
-	api.SortBagItemsByCollect(items)
 	mu.Lock()
 	_, accID, _ := b.selectedIDsLocked()
 	mu.Unlock()
@@ -158,19 +214,34 @@ func idString(n int64) string {
 }
 
 // EquipCharacter equipa un personaje/skin conservando accesorio y emotes.
+// Actualiza el estado local al instante y pre-calentar los frames en segundo
+// plano; no recarga el catálogo ni descarga assets ajenos al personaje.
 func EquipCharacter(assetID int64) (string, error) {
 	if assetID <= 0 {
 		return "", errors.New("mobile: assetID debe ser > 0")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	client, _, err := b.loadUserAndClient(ctx)
-	if err != nil {
-		return "", err
+	mu.Lock()
+	if !b.inited {
+		mu.Unlock()
+		return "", errors.New("mobile: llama a Init primero")
+	}
+	cfg := b.cfg
+	loaded := b.hasUser
+	mu.Unlock()
+	if !loaded {
+		if _, _, err := b.loadUserAndClient(ctx); err != nil {
+			return "", err
+		}
 	}
 	mu.Lock()
 	_, accID, emotes := b.selectedIDsLocked()
 	mu.Unlock()
+	_, client, err := session.LoadTokenClient(ctx, cfg)
+	if err != nil {
+		return "", err
+	}
 	if err := client.UpdateAppearance(ctx, api.AppearanceRequest{
 		CharacterAssetID: assetID,
 		AccessoryAssetID: accID,
@@ -180,8 +251,9 @@ func EquipCharacter(assetID int64) (string, error) {
 	}
 	mu.Lock()
 	b.updateLocalAppearanceLocked(assetID, accID, emotes)
-	b.reloadLocalSpriteLocked()
+	b.userAt = time.Now()
 	mu.Unlock()
+	b.warmUpEquipped()
 	raw, _ := json.Marshal(map[string]any{"ok": true, "character_asset_id": assetID})
 	return string(raw), nil
 }
@@ -193,15 +265,28 @@ func EquipAccessory(assetID int64) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	client, _, err := b.loadUserAndClient(ctx)
-	if err != nil {
-		return "", err
+	mu.Lock()
+	if !b.inited {
+		mu.Unlock()
+		return "", errors.New("mobile: llama a Init primero")
+	}
+	cfg := b.cfg
+	loaded := b.hasUser
+	mu.Unlock()
+	if !loaded {
+		if _, _, err := b.loadUserAndClient(ctx); err != nil {
+			return "", err
+		}
 	}
 	mu.Lock()
 	charID, _, emotes := b.selectedIDsLocked()
 	mu.Unlock()
 	if charID <= 0 {
 		return "", errors.New("mobile: no hay personaje equipado")
+	}
+	_, client, err := session.LoadTokenClient(ctx, cfg)
+	if err != nil {
+		return "", err
 	}
 	if err := client.UpdateAppearance(ctx, api.AppearanceRequest{
 		CharacterAssetID: charID,
@@ -212,7 +297,9 @@ func EquipAccessory(assetID int64) (string, error) {
 	}
 	mu.Lock()
 	b.updateLocalAppearanceLocked(charID, assetID, emotes)
+	b.userAt = time.Now()
 	mu.Unlock()
+	b.warmUpEquipped()
 	raw, _ := json.Marshal(map[string]any{"ok": true, "accessory_asset_id": assetID})
 	return string(raw), nil
 }
@@ -221,9 +308,18 @@ func EquipAccessory(assetID int64) (string, error) {
 func UnequipAccessory() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	client, _, err := b.loadUserAndClient(ctx)
-	if err != nil {
-		return "", err
+	mu.Lock()
+	if !b.inited {
+		mu.Unlock()
+		return "", errors.New("mobile: llama a Init primero")
+	}
+	cfg := b.cfg
+	loaded := b.hasUser
+	mu.Unlock()
+	if !loaded {
+		if _, _, err := b.loadUserAndClient(ctx); err != nil {
+			return "", err
+		}
 	}
 	mu.Lock()
 	charID, _, emotes := b.selectedIDsLocked()
@@ -231,14 +327,53 @@ func UnequipAccessory() (string, error) {
 	if charID <= 0 {
 		return "", errors.New("mobile: no hay personaje equipado")
 	}
+	_, client, err := session.LoadTokenClient(ctx, cfg)
+	if err != nil {
+		return "", err
+	}
 	if err := client.UnequipAccessory(ctx, charID, emotes); err != nil {
 		return "", err
 	}
 	mu.Lock()
 	b.updateLocalAppearanceLocked(charID, 0, emotes)
+	b.userAt = time.Now()
 	mu.Unlock()
+	b.warmUpEquipped()
 	raw, _ := json.Marshal(map[string]any{"ok": true, "accessory_asset_id": 0})
 	return string(raw), nil
+}
+
+// warmUpEquipped pre-calienta en segundo plano los frames del personaje/
+// accesorio recién equipado (capas, idle/press y PNG) para que el overlay
+// cambie casi al instante. Nunca bloquea la llamada que lo invoca.
+func (b *bridge) warmUpEquipped() {
+	mu.Lock()
+	epoch := b.epoch
+	mu.Unlock()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		for _, actions := range [][2]int{{1, 1}, {2, 1}, {3, 1}, {1, 2}} {
+			mu.Lock()
+			if !b.inited || b.epoch != epoch {
+				mu.Unlock()
+				return
+			}
+			st := pet.State{BodyAction: actions[0], HeadAction: actions[1]}
+			_, meta, err := b.compositeForStateLocked(ctx, st)
+			if err == nil && meta.real {
+				if img, ok := b.compositeCache.Peek(meta.key); ok {
+					if n, ok := img.(*image.NRGBA); ok {
+						_, _, _ = b.compositeBytesLocked(meta.key, n)
+					}
+				}
+			}
+			mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
 }
 
 type chestListResponse struct {
@@ -293,11 +428,13 @@ func (b *bridge) chestSnapshot(ctx context.Context, client *api.Client, user api
 }
 
 // ListChests devuelve el estado local de los cofres left/right (no existe
-// endpoint remoto de listado): user/me + server_time de activity-config.
+// endpoint remoto de listado): user/me + server_time de activity-config. Usa
+// el user/me reciente (meTTL) porque es sólo lectura; OpenChest, al escribir,
+// siempre pide user/me fresco.
 func ListChests() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	client, user, err := b.loadUserAndClient(ctx)
+	client, user, err := b.clientWithUser(ctx, meTTL)
 	if err != nil {
 		return "", err
 	}
@@ -356,6 +493,8 @@ func OpenChest(place string) (string, error) {
 		mu.Lock()
 		b.user = me
 		b.hasUser = true
+		b.userAt = time.Now()
+		b.invalidateBagLocked()
 		if b.eng != nil {
 			_ = b.eng.SetServerTotal(int64(me.TotalClickCount))
 			b.eng.SetClickConsume(int64(me.TotalClickConsume))

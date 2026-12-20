@@ -110,18 +110,77 @@ func New(cfg Config) (*Store, error) {
 		cfg:      cfg,
 		inflight: make(map[string]*inflightCall),
 	}
-	if metaRaw, err := os.ReadFile(s.metaPath()); err == nil {
-		var meta catalogMeta
-		if json.Unmarshal(metaRaw, &meta) == nil {
-			s.meta = meta
-		}
-	}
-	if catRaw, err := os.ReadFile(s.catalogPath()); err == nil {
-		if cat, err := parseCatalog(catRaw); err == nil {
-			s.catalog = cat
-		}
+	if meta, cat, ok := loadDiskCatalog(cfg.Root); ok {
+		s.meta = meta
+		s.catalog = cat
 	}
 	return s, nil
+}
+
+// diskCatalog es el catálogo parseado de un Root, compartido entre Stores.
+type diskCatalog struct {
+	mu    sync.Mutex
+	meta  catalogMeta
+	cat   *Catalog
+	size  int64
+	mtime int64
+}
+
+// diskCatalogs comparte el appearance_asset.json ya parseado por Root: crear un
+// Store nuevo (cada tick de render) no vuelve a leer ni re-parsear el JSON.
+var diskCatalogs sync.Map // root -> *diskCatalog
+
+func sharedCatalog(root string) *diskCatalog {
+	if dc, ok := diskCatalogs.Load(root); ok {
+		return dc.(*diskCatalog)
+	}
+	dc, _ := diskCatalogs.LoadOrStore(root, &diskCatalog{})
+	return dc.(*diskCatalog)
+}
+
+// loadDiskCatalog devuelve metadatos y catálogo de Root, parseando el JSON sólo
+// la primera vez por proceso (después se reutiliza el mapa en memoria). Si el
+// archivo cambia en disco (tamaño/mtime), se vuelve a parsear.
+func loadDiskCatalog(root string) (catalogMeta, *Catalog, bool) {
+	dc := sharedCatalog(root)
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	fi, statErr := os.Stat(filepath.Join(root, appearanceAssetFile))
+	if dc.cat != nil && statErr == nil && fi.Size() == dc.size && fi.ModTime().UnixNano() == dc.mtime {
+		return dc.meta, dc.cat, true
+	}
+	var meta catalogMeta
+	if metaRaw, err := os.ReadFile(filepath.Join(root, catalogMetaFile)); err == nil {
+		_ = json.Unmarshal(metaRaw, &meta)
+	}
+	catRaw, err := os.ReadFile(filepath.Join(root, appearanceAssetFile))
+	if err != nil {
+		return catalogMeta{}, nil, false
+	}
+	cat, err := parseCatalog(catRaw)
+	if err != nil {
+		return catalogMeta{}, nil, false
+	}
+	dc.meta = meta
+	dc.cat = cat
+	if statErr == nil {
+		dc.size = fi.Size()
+		dc.mtime = fi.ModTime().UnixNano()
+	}
+	return meta, cat, true
+}
+
+// updateDiskCatalog refleja en la caché compartida el catálogo recién guardado.
+func updateDiskCatalog(root string, meta catalogMeta, cat *Catalog) {
+	dc := sharedCatalog(root)
+	dc.mu.Lock()
+	dc.meta = meta
+	dc.cat = cat
+	if fi, err := os.Stat(filepath.Join(root, appearanceAssetFile)); err == nil {
+		dc.size = fi.Size()
+		dc.mtime = fi.ModTime().UnixNano()
+	}
+	dc.mu.Unlock()
 }
 
 // Root devuelve el directorio de caché efectivo.
@@ -171,6 +230,16 @@ func (s *Store) EnsureCatalog(ctx context.Context, assetsHost string, assetsJSON
 
 	if cat != nil && meta.AssetsHost == host && assetsJSONTs > 0 && meta.AssetsJSONTs == assetsJSONTs {
 		return s.status(cat, meta, CatalogStatus{FromCache: true}), nil
+	}
+	// Otro Store del mismo Root pudo haber descargado el catálogo ya: úsalo
+	// en vez de volver a pedirlo a la red.
+	if dMeta, dCat, ok := loadDiskCatalog(s.cfg.Root); ok &&
+		dCat != nil && dMeta.AssetsHost == host && assetsJSONTs > 0 && dMeta.AssetsJSONTs == assetsJSONTs {
+		s.mu.Lock()
+		s.catalog = dCat
+		s.meta = dMeta
+		s.mu.Unlock()
+		return s.status(dCat, dMeta, CatalogStatus{FromCache: true}), nil
 	}
 
 	indexURL := host + appearanceHostPath + "?v=" + strconv.FormatInt(time.Now().UnixMilli(), 10)
@@ -228,6 +297,7 @@ func (s *Store) EnsureCatalog(ctx context.Context, assetsHost string, assetsJSON
 		s.mu.Lock()
 		s.meta = meta
 		s.mu.Unlock()
+		updateDiskCatalog(s.cfg.Root, meta, cat)
 		return s.status(cat, meta, CatalogStatus{FromCache: true, NotModified: true}), nil
 	case http.StatusOK:
 	default:
@@ -255,6 +325,7 @@ func (s *Store) EnsureCatalog(ctx context.Context, assetsHost string, assetsJSON
 	s.catalog = newCat
 	s.meta = newMeta
 	s.mu.Unlock()
+	updateDiskCatalog(s.cfg.Root, newMeta, newCat)
 	return s.status(newCat, newMeta, CatalogStatus{Downloaded: true, CatalogBytes: int64(len(resp.Body))}), nil
 }
 
@@ -639,26 +710,63 @@ func lookupBase(baseDir, rel string) (string, bool) {
 	name := filepath.Base(rel)
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
-	dirs := []string{filepath.Join(baseDir, "assets"), baseDir}
-	for _, dir := range dirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
+	for _, dir := range []string{filepath.Join(baseDir, "assets"), baseDir} {
+		candidates := baseCandidates(dir, stem, ext)
+		if len(candidates) == 0 {
 			continue
 		}
-		for _, ent := range entries {
-			if ent.IsDir() {
-				continue
-			}
-			n := ent.Name()
-			if strings.HasPrefix(n, stem+"-") && strings.EqualFold(filepath.Ext(n), ext) {
-				p := filepath.Join(dir, n)
-				if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
-					return p, true
-				}
+		for _, p := range candidates {
+			if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() {
+				return p, true
 			}
 		}
 	}
 	return "", false
+}
+
+// baseIndexCache memoriza los nombres por directorio del BYO-EXE para no hacer
+// ReadDir en cada resolución de asset (son miles por composición).
+var baseIndexCache sync.Map // dir -> map[stemExt][]string
+
+// InvalidateBaseIndex descarta el índice de archivos del BYO-EXE; se llama tras
+// extraer assets nuevos para que las rutas recién escritas se vean.
+func InvalidateBaseIndex() {
+	baseIndexCache.Range(func(k, _ any) bool {
+		baseIndexCache.Delete(k)
+		return true
+	})
+}
+
+// baseCandidates devuelve los archivos <stem>-<hash><ext> del directorio, usando
+// un índice en memoria construido una sola vez por proceso.
+func baseCandidates(dir, stem, ext string) []string {
+	key := dir
+	if v, ok := baseIndexCache.Load(key); ok {
+		return v.(map[string][]string)[strings.ToLower(stem+ext)]
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	index := make(map[string][]string, len(entries))
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		n := ent.Name()
+		e := filepath.Ext(n)
+		if e == "" {
+			continue
+		}
+		s := strings.TrimSuffix(n, e)
+		if i := strings.LastIndex(s, "-"); i > 0 {
+			s = s[:i]
+		}
+		k := strings.ToLower(s + e)
+		index[k] = append(index[k], filepath.Join(dir, n))
+	}
+	baseIndexCache.Store(key, index)
+	return index[strings.ToLower(stem+ext)]
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {

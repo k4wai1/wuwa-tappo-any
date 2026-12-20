@@ -52,6 +52,15 @@
         android:text="@string/menu_sync_now" />
 
     <Button
+        android:id="@+id/menuChest"
+        style="@style/PaletteButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:minWidth="180dp"
+        android:text="@string/menu_open_chest" />
+
+    <Button
         android:id="@+id/menuClose"
         style="@style/PaletteButton"
         android:layout_width="wrap_content"

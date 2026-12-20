@@ -45,30 +45,41 @@ func BaseURL(cfg config.Config) string {
 // LoadClient carga la sesión obligatoria, crea el cliente API, renueva el token
 // si hace falta (persistiendo la nueva expiración) y lee user/me.
 func LoadClient(ctx context.Context, cfg config.Config) (config.Session, *api.Client, api.User, error) {
-	sess, ok, err := LoadOptional()
+	sess, client, err := LoadTokenClient(ctx, cfg)
 	if err != nil {
 		return config.Session{}, nil, api.User{}, err
-	}
-	if !ok {
-		return config.Session{}, nil, api.User{}, ErrNoSession
-	}
-	client := api.NewClient(BaseURL(cfg), sess.InfoToken)
-	renewed, newExpire, err := client.RenewTokenIfNeeded(ctx, sess.ExpireAtMs, time.Now())
-	if err != nil {
-		return config.Session{}, nil, api.User{}, fmt.Errorf("renew-token: %w", err)
-	}
-	if renewed {
-		sess.ExpireAtMs = newExpire
-		sess.LastLoginTime = newExpire
-		if err := config.SaveSession(sess); err != nil {
-			return config.Session{}, nil, api.User{}, err
-		}
 	}
 	user, err := client.Me(ctx)
 	if err != nil {
 		return config.Session{}, nil, api.User{}, err
 	}
 	return sess, client, user, nil
+}
+
+// LoadTokenClient carga la sesión obligatoria y devuelve un cliente listo, sin
+// pedir user/me: útil para escrituras (equipar apariencia) donde el usuario ya
+// está en memoria y no hace falta otra ida y vuelta a la red.
+func LoadTokenClient(ctx context.Context, cfg config.Config) (config.Session, *api.Client, error) {
+	sess, ok, err := LoadOptional()
+	if err != nil {
+		return config.Session{}, nil, err
+	}
+	if !ok {
+		return config.Session{}, nil, ErrNoSession
+	}
+	client := api.NewClient(BaseURL(cfg), sess.InfoToken)
+	renewed, newExpire, err := client.RenewTokenIfNeeded(ctx, sess.ExpireAtMs, time.Now())
+	if err != nil {
+		return config.Session{}, nil, fmt.Errorf("renew-token: %w", err)
+	}
+	if renewed {
+		sess.ExpireAtMs = newExpire
+		sess.LastLoginTime = newExpire
+		if err := config.SaveSession(sess); err != nil {
+			return config.Session{}, nil, err
+		}
+	}
+	return sess, client, nil
 }
 
 // SocketRM elige el valor de `rm` como el cliente original: room_no si hay
