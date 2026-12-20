@@ -91,6 +91,154 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="@string/resolution_title"
+            android:textColor="@color/brown_dark"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/resolutionGroup"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <RadioButton
+                android:id="@+id/resNative"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/resolution_native"
+                android:textColor="@color/brown"
+                android:textSize="14sp" />
+
+            <RadioButton
+                android:id="@+id/resHalf"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/resolution_half"
+                android:textColor="@color/brown"
+                android:textSize="14sp" />
+        </RadioGroup>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/touch_mode_title"
+            android:textColor="@color/brown_dark"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <RadioGroup
+            android:id="@+id/touchModeGroup"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <RadioButton
+                android:id="@+id/touchPet"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/touch_mode_pet"
+                android:textColor="@color/brown"
+                android:textSize="14sp" />
+
+            <RadioButton
+                android:id="@+id/touchOutside"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/touch_mode_outside"
+                android:textColor="@color/brown"
+                android:textSize="14sp" />
+
+            <RadioButton
+                android:id="@+id/touchRoot"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/touch_mode_root"
+                android:textColor="@color/brown"
+                android:textSize="14sp" />
+        </RadioGroup>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:lineSpacingExtra="2dp"
+            android:text="@string/touch_mode_note"
+            android:textColor="@color/brown_secondary"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/refreshGameplayButton"
+            style="@style/PaletteButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:text="@string/refresh_gameplay" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/characters_title"
+            android:textColor="@color/brown_dark"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:id="@+id/characterList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/card_bg"
+            android:orientation="vertical"
+            android:padding="8dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/accessories_title"
+            android:textColor="@color/brown_dark"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:id="@+id/accessoryList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/card_bg"
+            android:orientation="vertical"
+            android:padding="8dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/chests_title"
+            android:textColor="@color/brown_dark"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/chests_note"
+            android:textColor="@color/brown_secondary"
+            android:textSize="12sp" />
+
+        <LinearLayout
+            android:id="@+id/chestList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:background="@drawable/card_bg"
+            android:orientation="vertical"
+            android:padding="8dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
             android:lineSpacingExtra="2dp"
             android:text="@string/hint"

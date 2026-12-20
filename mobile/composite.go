@@ -21,7 +21,7 @@ import (
 // compuesto: permite reutilizarlo desde el LRU entre ticks.
 type CompositeFrame struct {
 	Pix            []byte
-	PNG            []byte
+	Png            []byte
 	Width          int32
 	Height         int32
 	BaseWidth      int32
@@ -40,6 +40,10 @@ type CompositeFrame struct {
 	Active         bool
 	Total          int64
 	Status         string
+	// Animating indica acción de cuerpo/cabeza != idle (2/3 o 2).
+	Animating bool
+	// NextBlinkMs es el tiempo hasta el próximo parpadeo programado.
+	NextBlinkMs int64
 }
 
 type compositeMeta struct {
@@ -77,10 +81,22 @@ func GetResolutionMode() string {
 }
 
 // RenderComposite avanza dt (como Step) y devuelve el bitmap compuesto actual
-// >= y sus parámetros de transformación. El bitmap compuesto se cachea por
-// frame lógico en un LRU y sólo se recompone cuando cambian assets/acciones o
-// el ResolutionMode.
+// y sus parámetros de transformación. El bitmap compuesto se cachea por frame
+// lógico en un LRU y sólo se recompone cuando cambian assets/acciones o el
+// ResolutionMode; PNG y premultiplicado también se cachean por clave.
 func RenderComposite() (*CompositeFrame, error) {
+	return renderComposite(true, -1)
+}
+
+// RenderCompositeIfNew es como RenderComposite pero omite Pix/Png cuando la
+// revisión no cambió desde sinceRevision, evitando copiar el bitmap a Java en
+// cada tick de squash/stretch. La deformación (escala/offset/rotación) sí se
+// devuelve siempre actualizada.
+func RenderCompositeIfNew(sinceRevision int64) (*CompositeFrame, error) {
+	return renderComposite(false, sinceRevision)
+}
+
+func renderComposite(alwaysBitmap bool, sinceRevision int64) (*CompositeFrame, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if !b.inited {
@@ -91,8 +107,8 @@ func RenderComposite() (*CompositeFrame, error) {
 	if dt < 0 {
 		dt = 0
 	}
-	if dt > 250*time.Millisecond {
-		dt = 250 * time.Millisecond
+	if dt > 24*time.Hour {
+		dt = 24 * time.Hour
 	}
 	b.lastFrame = now
 	var st pet.State
@@ -106,17 +122,11 @@ func RenderComposite() (*CompositeFrame, error) {
 		return nil, err
 	}
 	total, statusName := b.badgeStateLocked()
-	pngBytes, err := pet.EncodePNG(img)
-	if err != nil {
-		return nil, err
-	}
 	sf := b.cfg.ScaleFactor
 	if b.pet != nil {
 		sf = b.pet.ScaleFactor()
 	}
-	return &CompositeFrame{
-		Pix:            pet.PremultipliedRGBA(img),
-		PNG:            pngBytes,
+	f := &CompositeFrame{
 		Width:          int32(img.Bounds().Dx()),
 		Height:         int32(img.Bounds().Dy()),
 		BaseWidth:      int32(meta.baseW),
@@ -135,7 +145,35 @@ func RenderComposite() (*CompositeFrame, error) {
 		Active:         st.Active,
 		Total:          total,
 		Status:         statusName,
-	}, nil
+		Animating:      st.BodyAction != 1 || st.HeadAction != 1,
+		NextBlinkMs:    st.NextBlinkInMs,
+	}
+	if alwaysBitmap || sinceRevision < 0 || f.Revision != sinceRevision {
+		pngBytes, pix, err := b.compositeBytesLocked(meta.key, img)
+		if err != nil {
+			return nil, err
+		}
+		f.Pix = pix
+		f.Png = pngBytes
+	}
+	return f, nil
+}
+
+func (b *bridge) compositeBytesLocked(key string, img *image.NRGBA) ([]byte, []byte, error) {
+	if b.compositePNGKey != key || b.compositePNGBytes == nil {
+		pngBytes, err := pet.EncodePNG(img)
+		if err != nil {
+			return nil, nil, err
+		}
+		b.compositePNGKey = key
+		b.compositePNGBytes = pngBytes
+	}
+	if b.compositePixKey != key || b.compositePixBytes == nil {
+		pix := pet.PremultipliedRGBA(img)
+		b.compositePixKey = key
+		b.compositePixBytes = pix
+	}
+	return b.compositePNGBytes, b.compositePixBytes, nil
 }
 
 // RenderCompositePNG devuelve sólo el PNG del frame compuesto actual.
@@ -144,7 +182,7 @@ func RenderCompositePNG() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return f.PNG, nil
+	return f.Png, nil
 }
 
 func (b *bridge) badgeStateLocked() (int64, string) {
@@ -222,7 +260,7 @@ func (b *bridge) loadComposeLayersLocked(ctx context.Context, st pet.State) (lay
 							var ls []pet.ComposeLayer
 							okAll := true
 							for _, rl := range resolved {
-								img, derr := decodeAssetPNG(rl.Asset.Path)
+								img, derr := b.decodeCachedPNGLocked(rl.Asset.Path)
 								if derr != nil {
 									okAll = false
 									break
@@ -240,7 +278,7 @@ func (b *bridge) loadComposeLayersLocked(ctx context.Context, st pet.State) (lay
 								accID := firstAssetID(b.user.Accessory)
 								if accID != "" && accID != "0" {
 									if accAsset, _, aerr := store.ResolveAccessory(ctx, accID); aerr == nil {
-										if accImg, derr := decodeAssetPNG(accAsset.Path); derr == nil {
+										if accImg, derr := b.decodeCachedPNGLocked(accAsset.Path); derr == nil {
 											ls = append(ls, pet.ComposeLayer{
 												Name:    "accessory",
 												Image:   accImg,
@@ -268,6 +306,27 @@ func (b *bridge) loadComposeLayersLocked(ctx context.Context, st pet.State) (lay
 	ls := []pet.ComposeLayer{{Name: "body", Image: b.sprite, Z: 2}}
 	parts = []string{"fallback", b.spriteSrc}
 	return ls, bw, bh, parts, false, nil
+}
+
+// decodeCachedPNGLocked decodifica una capa PNG una sola vez y la conserva en
+// un LRU de capas (las capas son inmutables): evita releer/decodificar el PNG
+// de cuerpo/cabeza/accesorio en cada tick de animación o parpadeo.
+func (b *bridge) decodeCachedPNGLocked(path string) (*image.NRGBA, error) {
+	if b.layerCache != nil {
+		if img, ok := b.layerCache.Get(path); ok {
+			if n, ok := img.(*image.NRGBA); ok {
+				return n, nil
+			}
+		}
+	}
+	img, err := decodeAssetPNG(path)
+	if err != nil {
+		return nil, err
+	}
+	if b.layerCache != nil {
+		b.layerCache.Put(path, img, int64(img.Bounds().Dx()*img.Bounds().Dy()*4))
+	}
+	return img, nil
 }
 
 func decodeAssetPNG(path string) (*image.NRGBA, error) {

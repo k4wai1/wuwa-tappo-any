@@ -171,3 +171,37 @@ func TestComposePremultipliedAndPNG(t *testing.T) {
 		t.Fatalf("PNG decodificado = %v", dec.Bounds())
 	}
 }
+
+func TestComposeTieBreakDeterministicBodyThenHead(t *testing.T) {
+	body := solidNRGBA(20, 20, color.NRGBA{R: 255, A: 255})
+	head := solidNRGBA(20, 20, color.NRGBA{G: 255, A: 255})
+	// Mismo z=2 en órdenes distintos: el desempate por nombre deja head encima.
+	for _, order := range [][]ComposeLayer{
+		{{Name: "head", Image: head, Z: 2}, {Name: "body", Image: body, Z: 2}},
+		{{Name: "body", Image: body, Z: 2}, {Name: "head", Image: head, Z: 2}},
+	} {
+		img, err := Compose(ComposeSpec{BaseW: 20, BaseH: 20, Mode: ResolutionNative, Layers: order})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := img.NRGBAAt(10, 10); c.G != 255 || c.R != 0 {
+			t.Fatalf("orden %v: tie-break no determinista, pixel=%+v", order, c)
+		}
+	}
+}
+
+func TestHeadBlinkWithLargeIdleStep(t *testing.T) {
+	p := New(Config{Frames: 2})
+	if s := p.Step(5 * time.Second); s.HeadAction != 2 || s.BodyAction != 1 || s.NextBlinkInMs != 5000 {
+		t.Fatalf("a 5s debe iniciar parpadeo head2: %+v", s)
+	}
+	if s := p.Step(250 * time.Millisecond); s.HeadAction != 1 || s.NextBlinkInMs != 4750 {
+		t.Fatalf("a 250ms debe terminar parpadeo y quedar 4750ms: %+v", s)
+	}
+	if s := p.Step(4750 * time.Millisecond); s.HeadAction != 2 {
+		t.Fatalf("a 4750ms más debe iniciar siguiente parpadeo: %+v", s)
+	}
+	if s := p.Step(10 * time.Second); s.HeadAction != 1 && s.HeadAction != 2 {
+		t.Fatalf("salto grande inválido: %+v", s)
+	}
+}

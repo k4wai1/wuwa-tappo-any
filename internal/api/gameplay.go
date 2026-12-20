@@ -163,9 +163,15 @@ func SortBagItemsByCollect(items []BagItem) {
 }
 
 // BagsList obtiene la bolsa (POST /api/frontend/bags/list con `{}`).
+// El `data` confirmado en el bundle es un array directo; por robustez se
+// aceptan también objetos envolventes {items|list|bags|data|result: [...]}.
 func (c *Client) BagsList(ctx context.Context) ([]BagItem, error) {
-	var raw []json.RawMessage
-	if err := c.do(ctx, http.MethodPost, PathBagsList, struct{}{}, &raw, true); err != nil {
+	var rawData json.RawMessage
+	if err := c.do(ctx, http.MethodPost, PathBagsList, struct{}{}, &rawData, true); err != nil {
+		return nil, err
+	}
+	raw, err := unwrapBagList(rawData)
+	if err != nil {
 		return nil, err
 	}
 	out := make([]BagItem, 0, len(raw))
@@ -177,6 +183,39 @@ func (c *Client) BagsList(ctx context.Context) ([]BagItem, error) {
 		out = append(out, b.Normalize())
 	}
 	return out, nil
+}
+
+func unwrapBagList(data json.RawMessage) ([]json.RawMessage, error) {
+	b := bytes.TrimSpace(data)
+	if len(b) == 0 {
+		return nil, fmt.Errorf("%w: bags/list vacío", ErrInvalidResponse)
+	}
+	if b[0] == '[' {
+		var raw []json.RawMessage
+		if err := json.Unmarshal(b, &raw); err != nil {
+			return nil, fmt.Errorf("%w: bags/list array inválido: %v", ErrInvalidResponse, err)
+		}
+		return raw, nil
+	}
+	if b[0] == '{' {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(b, &obj); err != nil {
+			return nil, fmt.Errorf("%w: bags/list objeto inválido: %v", ErrInvalidResponse, err)
+		}
+		for _, key := range []string{"items", "list", "bags", "data", "result"} {
+			if v, ok := obj[key]; ok {
+				v = bytes.TrimSpace(v)
+				if len(v) > 0 && v[0] == '[' {
+					var raw []json.RawMessage
+					if err := json.Unmarshal(v, &raw); err != nil {
+						return nil, fmt.Errorf("%w: bags/list.%s inválido: %v", ErrInvalidResponse, key, err)
+					}
+					return raw, nil
+				}
+			}
+		}
+	}
+	return nil, fmt.Errorf("%w: bags/list no es array ni objeto con lista", ErrInvalidResponse)
 }
 
 // AppearanceRequest es el cuerpo de PUT /api/frontend/user/me/appearance.
@@ -518,7 +557,7 @@ type ChestState struct {
 // de servidor de activity-config.
 func ChestStates(u User, serverTimeMs int64) []ChestState {
 	mk := func(place string, next FlexInt64) ChestState {
-		n := int64(next)
+		n := normalizeEpochMs(int64(next))
 		rem := int64(0)
 		if n > 0 && serverTimeMs > 0 && n > serverTimeMs {
 			rem = n - serverTimeMs
@@ -535,6 +574,18 @@ func ChestStates(u User, serverTimeMs int64) []ChestState {
 		mk("left", u.LeftTreasureChest),
 		mk("right", u.RightTreasureChest),
 	}
+}
+
+// normalizeEpochMs acepta epoch real en segundos (~1e9) o milisegundos
+// (~1e12); valores pequeños se dejan tal cual para no romper estados locales.
+func normalizeEpochMs(v int64) int64 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 1_000_000_000 && v < 1_000_000_000_000 {
+		return v * 1000
+	}
+	return v
 }
 
 // ServerTimeMs interpreta el reloj de servidor de activity-config; si no es

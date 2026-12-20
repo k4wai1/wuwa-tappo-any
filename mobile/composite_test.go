@@ -36,7 +36,7 @@ func TestCompositeFrameChangesOnTapAndReturnsIdle(t *testing.T) {
 	if first.BodyAction != 1 || first.HeadAction != 1 || first.FrameKey == "" {
 		t.Fatalf("frame idle = %+v", first)
 	}
-	if _, err := png.Decode(bytes.NewReader(first.PNG)); err != nil {
+	if _, err := png.Decode(bytes.NewReader(first.Png)); err != nil {
 		t.Fatalf("PNG compuesto inválido: %v", err)
 	}
 
@@ -208,5 +208,70 @@ func TestListRequiresSessionWithoutNetwork(t *testing.T) {
 	}
 	if _, err := OpenChest("left"); err == nil {
 		t.Fatal("OpenChest sin sesión debía fallar")
+	}
+}
+
+func TestRenderCompositeIfNewOmitsBitmapOnSameRevision(t *testing.T) {
+	setupBridge(t)
+	mu.Lock()
+	b.lastFrame = time.Now().Add(-5 * time.Second)
+	mu.Unlock()
+	first, err := RenderCompositeIfNew(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Png) == 0 || len(first.Pix) == 0 {
+		t.Fatal("primera llamada debe traer bitmap")
+	}
+	if first.HeadAction != 2 || !first.Animating || first.NextBlinkMs <= 0 {
+		t.Fatalf("a 5s debe reportar parpadeo animado: %+v", first)
+	}
+	same, err := RenderCompositeIfNew(first.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same.Revision != first.Revision || len(same.Png) != 0 || len(same.Pix) != 0 {
+		t.Fatalf("misma revisión no debe copiar bitmap: rev=%d/%d png=%d pix=%d", first.Revision, same.Revision, len(same.Png), len(same.Pix))
+	}
+	mu.Lock()
+	b.pet.TriggerTap(1)
+	b.lastFrame = time.Now()
+	mu.Unlock()
+	changed, err := RenderCompositeIfNew(same.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.Revision <= same.Revision || len(changed.Png) == 0 || len(changed.Pix) == 0 {
+		t.Fatalf("tap debe subir revisión y traer bitmap: rev=%d/%d png=%d", same.Revision, changed.Revision, len(changed.Png))
+	}
+	if _, err := RenderCompositePNG(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIdleBlinkCycleAcross5sAnd250ms(t *testing.T) {
+	setupBridge(t)
+	mu.Lock()
+	b.lastFrame = time.Now().Add(-5 * time.Second)
+	mu.Unlock()
+	blink, err := RenderCompositeIfNew(-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blink.HeadAction != 2 || blink.BodyAction != 1 {
+		t.Fatalf("5s idle = head%d body%d, quiero head2 body1", blink.HeadAction, blink.BodyAction)
+	}
+	mu.Lock()
+	b.lastFrame = time.Now().Add(-250 * time.Millisecond)
+	mu.Unlock()
+	after, err := RenderCompositeIfNew(blink.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.HeadAction != 1 || after.Animating {
+		t.Fatalf("tras 250ms debe volver head1 idle: %+v", after)
+	}
+	if after.NextBlinkMs <= 0 || after.NextBlinkMs > 5000 {
+		t.Fatalf("NextBlinkMs tras parpadeo = %d", after.NextBlinkMs)
 	}
 }

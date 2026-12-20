@@ -274,3 +274,45 @@ func TestChestStatesAndServerTime(t *testing.T) {
 		t.Fatalf("ServerTimeMs fallback = %d, quiero %d", got, now)
 	}
 }
+
+func TestBagsListAcceptsDirectArrayAndWrapper(t *testing.T) {
+	for _, data := range []string{
+		`[{"asset_id":1,"asset_name":"A","asset_type":"emote","rarity":"Common","quantity":1,"is_collect":0}]`,
+		`{"items":[{"asset_id":1,"asset_name":"A","asset_type":"emote","rarity":"Common","quantity":1,"is_collect":0}]}`,
+		`{"list":[{"asset_id":1,"asset_name":"A","asset_type":"emote","rarity":"Common","quantity":1,"is_collect":0}]}`,
+	} {
+		t.Run(data[:1], func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"code":0,"message":"","request_id":"r","data":` + data + `}`))
+			}))
+			defer srv.Close()
+			items, err := NewClient(srv.URL, "tok").BagsList(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(items) != 1 || items[0].AssetID != 1 || items[0].Rarity != "common" || !items[0].Owned() {
+				t.Fatalf("items = %+v", items)
+			}
+		})
+	}
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"message":"","data":{"unexpected":true}}`))
+	}))
+	defer bad.Close()
+	if _, err := NewClient(bad.URL, "tok").BagsList(context.Background()); err == nil {
+		t.Fatal("objeto sin lista debía fallar")
+	}
+}
+
+func TestChestStatesNormalizesEpochSeconds(t *testing.T) {
+	// Epoch real en segundos (~1.7e9) se normaliza a ms.
+	u := User{LeftTreasureChest: 1_700_000_100, RightTreasureChest: 1_700_000_000}
+	states := ChestStates(u, 1_700_000_000_000)
+	if states[0].NextTimeMs != 1_700_000_100_000 || states[0].RemainingMs != 100_000 || states[0].Ready {
+		t.Fatalf("left segundos = %+v", states[0])
+	}
+	if !states[1].Ready || states[1].RemainingMs != 0 {
+		t.Fatalf("right segundos = %+v", states[1])
+	}
+}

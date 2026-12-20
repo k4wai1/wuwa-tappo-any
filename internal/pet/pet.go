@@ -84,6 +84,8 @@ type State struct {
 	// BodyAction y HeadAction son las acciones reales de capa (1..3 y 1..2).
 	BodyAction int
 	HeadAction int
+	// NextBlinkInMs es el tiempo hasta el próximo inicio de parpadeo de cabeza.
+	NextBlinkInMs int64
 }
 
 // FrameKey identifica la combinación lógica de capas/acciones del frame actual
@@ -205,45 +207,75 @@ func (p *Pet) ResetActions() {
 func (p *Pet) Step(dt time.Duration) State {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if dt > maxStep {
-		dt = maxStep
+	if dt < 0 {
+		dt = 0
 	}
-	if dt > 0 {
-		p.advanceActions(dt)
+	// Las acciones (cuerpo/parpadeo) avanzan con el tiempo real transcurrido;
+	// la física del muelle se integra con un paso máximo estable para no
+	// desbordar tras suspender la app.
+	actionDt := dt
+	if actionDt > 0 {
+		p.advanceActions(actionDt)
 	}
-	for dt > 0 {
+	phys := dt
+	if phys > maxStep {
+		phys = maxStep
+	}
+	for phys > 0 {
 		h := maxSubstep
-		if dt < h {
-			h = dt
+		if phys < h {
+			h = phys
 		}
 		p.sinceTap += h
 		p.integrate(h.Seconds())
-		dt -= h
+		phys -= h
 	}
 	p.settleIfResting()
 	return p.stateLocked()
 }
 
 func (p *Pet) advanceActions(dt time.Duration) {
+	if dt <= 0 {
+		return
+	}
 	if p.bodyResetIn > 0 {
-		p.bodyResetIn -= dt
-		if p.bodyResetIn <= 0 {
+		if dt >= p.bodyResetIn {
 			p.bodyResetIn = 0
 			p.bodyAction = 1
+		} else {
+			p.bodyResetIn -= dt
 		}
 	}
-	if p.headBlinkIn > 0 {
-		p.headBlinkIn -= dt
-		if p.headBlinkIn <= 0 {
-			p.headBlinkIn = 0
-			p.headAction = 1
+	remaining := dt
+	for remaining > 0 {
+		if p.headAction == 2 && p.headBlinkIn > 0 {
+			step := remaining
+			if p.headBlinkIn < step {
+				step = p.headBlinkIn
+			}
+			p.headBlinkIn -= step
+			p.nextBlinkIn -= step
+			remaining -= step
+			if p.headBlinkIn <= 0 {
+				p.headBlinkIn = 0
+				p.headAction = 1
+			}
+			continue
 		}
-	}
-	p.nextBlinkIn -= dt
-	for p.nextBlinkIn <= 0 {
-		p.headAction = 2
-		p.headBlinkIn = HeadBlinkDuration
-		p.nextBlinkIn += HeadBlinkInterval
+		if p.nextBlinkIn < 0 {
+			p.nextBlinkIn = 0
+		}
+		step := remaining
+		if p.nextBlinkIn < step {
+			step = p.nextBlinkIn
+		}
+		p.nextBlinkIn -= step
+		remaining -= step
+		if p.nextBlinkIn <= 0 {
+			p.nextBlinkIn = HeadBlinkInterval
+			p.headAction = 2
+			p.headBlinkIn = HeadBlinkDuration
+		}
 	}
 }
 
@@ -300,23 +332,24 @@ func (p *Pet) stateLocked() State {
 		phase = PhaseTap
 	}
 	return State{
-		ScaleFactor:  p.scale,
-		ScaleX:       p.scaleX,
-		ScaleY:       p.scaleY,
-		OffsetX:      p.offX,
-		OffsetY:      p.offY,
-		Rotation:     p.rot,
-		VelocityX:    p.vOffX,
-		VelocityY:    p.vOffY,
-		AngularSpeed: p.vRot,
-		Frame:        p.frame,
-		Frames:       p.frames,
-		Phase:        phase,
-		Taps:         p.taps,
-		SinceTapMs:   p.sinceTap.Milliseconds(),
-		Active:       p.active,
-		BodyAction:   p.bodyAction,
-		HeadAction:   p.headAction,
+		ScaleFactor:   p.scale,
+		ScaleX:        p.scaleX,
+		ScaleY:        p.scaleY,
+		OffsetX:       p.offX,
+		OffsetY:       p.offY,
+		Rotation:      p.rot,
+		VelocityX:     p.vOffX,
+		VelocityY:     p.vOffY,
+		AngularSpeed:  p.vRot,
+		Frame:         p.frame,
+		Frames:        p.frames,
+		Phase:         phase,
+		Taps:          p.taps,
+		SinceTapMs:    p.sinceTap.Milliseconds(),
+		Active:        p.active,
+		BodyAction:    p.bodyAction,
+		HeadAction:    p.headAction,
+		NextBlinkInMs: p.nextBlinkIn.Milliseconds(),
 	}
 }
 

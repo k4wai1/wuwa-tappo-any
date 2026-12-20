@@ -572,3 +572,46 @@ Detalles de normalización y reglas de UI verificados:
   conjunto. `ResolutionMode` (`"native"` 100 %, `"half"` 50 %) sólo afecta a
   la resolución del bitmap compuesto; `ScaleFactor` (0.25–2.0) es el zoom
   visual continuo y no debe confundirse con el modo de resolución.
+
+### 9.6 Bloque C — verificación read-only, toques y fuentes
+
+- **Comprobación real de solo lectura** (token local, sin imprimir secretos,
+  sin `renew-token` ni escrituras contra el servidor):
+  - `GET /api/common/activity-config` → HTTP 200; `server_time` entero epoch en
+    **milisegundos** (~1.7e12), `assets_host` https y `assets_json_ts` epoch ms.
+    Confirma el reloj de servidor en ms usado por `ServerTimeMs`.
+  - `GET /api/frontend/user/me` y `POST /api/frontend/bags/list` (`{}`) →
+    HTTP 401 `{"code":10003,"message":"Invalid token"}` con el token local.
+    Por ello sigue **pendiente de token válido** confirmar en vivo si
+    `bags/list.data` es array directo u objeto envolvente y si
+    `left_treasure_chest`/`right_treasure_chest` viene en epoch ms, segundos,
+    `0` o `null`. El parser Go se mantiene tolerante: array directo o
+    envolvente `{items|list|bags|data|result}`, epochs en segundos
+    (~1e9–1e12) normalizados a ms y `0`/`null` como sin cofre/cooldown.
+- **Toques (Android, apagado por defecto)**:
+  - `Solo pet`: único modo por defecto; sin flags globales.
+  - `Toque externo` sin root: `FLAG_NOT_TOUCH_MODAL` +
+    `FLAG_WATCH_OUTSIDE_TOUCH`; Android entrega un único `ACTION_OUTSIDE` por
+    gesto fuera del pet (sin coordenadas ni streaming); se ignora mientras hay
+    menú o pinza abiertos y depende del OEM.
+  - `Global (root, opcional)`: sólo activación explícita; ejecuta `su` +
+    `getevent -l /dev/input/event*` y lee únicamente pulsos
+    `EV_KEY`/`BTN_TOUCH` con valor `1`, descartando códigos de tecla y
+    coordenadas (nunca se loguean). Si `su` o `getevent` fallan se degrada a
+    `Solo pet` con aviso y se persiste `touch_mode=pet`. Con root activo, el
+    toque sobre el pet no se cuenta dos veces.
+- **Render del overlay**: consume `RenderCompositeIfNew(revision)`; sólo
+  decodifica el PNG compuesto cuando cambia la revisión/clave lógica, cachea
+  capas ya decodificadas en Go y aplica la deformación física con `Matrix`
+  sobre el bitmap compuesto completo (cuerpo+cabeza+accesorio juntos). Un
+  único `postDelayed` despierta a 33 ms mientras hay física/acción o al
+  `NextBlinkMs` (sin bucle activo en idle). Escala mostrada a 2 decimales
+  (`0.52×`) y `CooldownRemainingMs` visible en el menú flotante.
+- **Fuentes personalizadas (Android)**: se cargan `.ttf`/`.otf` desde el
+  directorio privado de datos con `Typeface.createFromFile` (MainActivity,
+  menú flotante y contadores), con fallback a la fuente del sistema. **No** se
+  implementa WOFF2→TTF en este bloque; viabilidad para Bloque D (detalle en
+  `docs/assets-audit.md` §9.5): las 4 fuentes CFF sólo requieren Brotli +
+  reensamblar tablas en Go puro; las 8 TrueType usan transformación
+  `glyf/loca` de WOFF2 y requieren reconstruir glifos (decodificador WOFF2 Go
+  puro o mantener fallback), sin Node/WebView/CGO.

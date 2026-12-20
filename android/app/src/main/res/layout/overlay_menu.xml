@@ -16,11 +16,29 @@
         android:textSize="13sp" />
 
     <Button
-        android:id="@+id/menuOpen"
+        android:id="@+id/menuResize"
         style="@style/PaletteButton"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
+        android:minWidth="180dp"
+        android:text="@string/menu_resize" />
+
+    <Button
+        android:id="@+id/menuMinimize"
+        style="@style/PaletteButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:minWidth="180dp"
+        android:text="@string/menu_minimize" />
+
+    <Button
+        android:id="@+id/menuOpen"
+        style="@style/PaletteButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
         android:minWidth="180dp"
         android:text="@string/menu_open_app" />
 

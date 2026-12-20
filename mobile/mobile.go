@@ -119,8 +119,13 @@ type bridge struct {
 
 	resolutionMode    pet.ResolutionMode
 	compositeCache    *pet.Cache
+	layerCache        *pet.Cache
 	compositeRevision int64
 	lastCompositeKey  string
+	compositePNGKey   string
+	compositePNGBytes []byte
+	compositePixKey   string
+	compositePixBytes []byte
 
 	hasUser bool
 	user    api.User
@@ -198,6 +203,7 @@ func Init(dataDir, cacheDir string) error {
 
 		resolutionMode: pet.ResolutionNative,
 		compositeCache: pet.NewCache(64, 64<<20),
+		layerCache:     pet.NewCache(16, 128<<20),
 	}
 	b.reloadLocalSpriteLocked()
 	mu.Unlock()
@@ -673,8 +679,8 @@ func RenderPet() (*Frame, error) {
 	if dt < 0 {
 		dt = 0
 	}
-	if dt > 250*time.Millisecond {
-		dt = 250 * time.Millisecond
+	if dt > 24*time.Hour {
+		dt = 24 * time.Hour
 	}
 	b.lastFrame = now
 	var st pet.State
