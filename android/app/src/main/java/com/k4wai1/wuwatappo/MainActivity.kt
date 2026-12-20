@@ -47,6 +47,8 @@ class MainActivity : Activity() {
     private lateinit var touchOutside: RadioButton
     private lateinit var touchAccessibility: RadioButton
     private lateinit var skipFontsCheck: CheckBox
+    private lateinit var loginButton: Button
+    private lateinit var logoutButton: Button
     private lateinit var pageHome: View
     private lateinit var pageCollection: View
     private lateinit var pageSettings: View
@@ -122,6 +124,8 @@ class MainActivity : Activity() {
         touchOutside = findViewById(R.id.touchOutside)
         touchAccessibility = findViewById(R.id.touchAccessibility)
         skipFontsCheck = findViewById(R.id.skipFontsCheck)
+        loginButton = findViewById(R.id.loginButton)
+        logoutButton = findViewById(R.id.logoutButton)
         pageHome = findViewById(R.id.pageHome)
         pageCollection = findViewById(R.id.pageCollection)
         pageSettings = findViewById(R.id.pageSettings)
@@ -136,7 +140,12 @@ class MainActivity : Activity() {
         homeSetup.setOnClickListener { showTab(TAB_SETTINGS) }
         findViewById<Button>(R.id.importExe).setOnClickListener { pickExe() }
         findViewById<Button>(R.id.updateAssets).setOnClickListener { syncAssets() }
-        findViewById<Button>(R.id.logoutButton).setOnClickListener { logout() }
+        loginButton.setOnClickListener { startLogin() }
+        logoutButton.setOnClickListener { logout() }
+        // Estado inicial hasta que Go responda: sin sesión conocida, se ofrece
+        // iniciar sesión y se oculta cerrar sesión.
+        loginButton.visibility = View.VISIBLE
+        logoutButton.visibility = View.GONE
 
         setupSelectors()
         showTab(TAB_HOME)
@@ -343,6 +352,9 @@ class MainActivity : Activity() {
                 }
                 homeSetupHint.visibility = if (signed && assets) View.GONE else View.VISIBLE
                 homeSetup.visibility = if (signed && assets) View.GONE else View.VISIBLE
+                // Iniciar sesión sólo sin sesión; cerrar sesión sólo con ella.
+                loginButton.visibility = if (signed) View.GONE else View.VISIBLE
+                logoutButton.visibility = if (signed) View.VISIBLE else View.GONE
             }
         }
     }
