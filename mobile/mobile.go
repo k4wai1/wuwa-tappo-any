@@ -53,6 +53,14 @@ type Status struct {
 	ResolutionMode string
 	// CooldownRemainingMs es el restante del cooldown de sync (80013, ~30 s).
 	CooldownRemainingMs int64
+	// TotalClickCount es el contador visible monotónico.
+	TotalClickCount int64
+	// TotalClickConsume son los clics gastados (cofres).
+	TotalClickConsume int64
+	// AvailableClicks = TotalClickCount - TotalClickConsume.
+	AvailableClicks int64
+	// SyncIntervalSeconds es el intervalo automático de sync (60 s).
+	SyncIntervalSeconds int64
 }
 
 type UserInfo struct {
@@ -330,10 +338,16 @@ func SyncStatus() *Status {
 		st.SyncedReports = stats.SyncedReports
 		st.LastError = stats.LastError
 		st.CooldownRemainingMs = stats.CooldownRemainingMs
+		st.TotalClickCount = stats.TotalClickCount
+		st.TotalClickConsume = stats.TotalClickConsume
+		st.AvailableClicks = stats.AvailableClicks
 	} else {
 		st.LocalTotal = b.lastTotal
 		st.ServerTotal = b.lastTotal
+		st.TotalClickCount = b.lastTotal
+		st.AvailableClicks = b.lastTotal
 	}
+	st.SyncIntervalSeconds = int64(core.SyncInterval / time.Second)
 	st.Live = b.live != nil
 	if b.pet != nil {
 		st.PetActive = b.pet.State().Active
@@ -564,6 +578,7 @@ func StartLive() error {
 		_ = live.Socket.Close()
 		return err
 	}
+	eng.SetClickConsume(int64(live.User.TotalClickConsume))
 	if err := eng.Start(); err != nil {
 		_ = live.Socket.Close()
 		return err

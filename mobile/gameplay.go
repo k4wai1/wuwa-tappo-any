@@ -246,7 +246,50 @@ type chestListResponse struct {
 	ServerTimeMs       int64            `json:"server_time_ms"`
 	VisualCooldownMs   int64            `json:"visual_cooldown_ms"`
 	TemplateCooldownMs int64            `json:"template_cooldown_ms"`
+	RequiredClicks     int64            `json:"required_clicks"`
+	TotalClickCount    int64            `json:"total_click_count"`
+	TotalClickConsume  int64            `json:"total_click_consume"`
+	AvailableClicks    int64            `json:"available_clicks"`
 	Note               string           `json:"note"`
+}
+
+// chestSnapshot reúne el estado de cofres: user/me, reloj del servidor y
+// clics disponibles (del motor live si existe, si no del total de user/me).
+func (b *bridge) chestSnapshot(ctx context.Context, client *api.Client, user api.User) (chestListResponse, error) {
+	total := int64(user.TotalClickCount)
+	consume := int64(user.TotalClickConsume)
+	mu.Lock()
+	if b.eng != nil {
+		st := b.eng.Stats()
+		total = st.TotalClickCount
+		consume = st.TotalClickConsume
+	}
+	mu.Unlock()
+	rawCfg, err := client.ActivityConfig(ctx)
+	if err != nil {
+		return chestListResponse{}, err
+	}
+	act, err := assetcache.ParseActivityConfig(rawCfg)
+	if err != nil {
+		return chestListResponse{}, err
+	}
+	serverMs := api.ServerTimeMs(act.ServerTime, time.Now())
+	available := total - consume
+	if available < 0 {
+		available = 0
+	}
+	states := api.ChestStates(user, serverMs, available)
+	return chestListResponse{
+		Chests:             states,
+		ServerTimeMs:       serverMs,
+		VisualCooldownMs:   api.ChestVisualCooldownMs,
+		TemplateCooldownMs: api.ChestTemplateCooldown,
+		RequiredClicks:     api.ChestRequiredClicks,
+		TotalClickCount:    total,
+		TotalClickConsume:  consume,
+		AvailableClicks:    available,
+		Note:               "sin endpoint de listado: estado local de user/me + activity-config; ready = cooldown 0 y clics >= 1000",
+	}, nil
 }
 
 // ListChests devuelve el estado local de los cofres left/right (no existe
@@ -258,45 +301,66 @@ func ListChests() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	rawCfg, err := client.ActivityConfig(ctx)
+	resp, err := b.chestSnapshot(ctx, client, user)
 	if err != nil {
 		return "", err
-	}
-	act, err := assetcache.ParseActivityConfig(rawCfg)
-	if err != nil {
-		return "", err
-	}
-	serverMs := api.ServerTimeMs(act.ServerTime, time.Now())
-	resp := chestListResponse{
-		Chests:             api.ChestStates(user, serverMs),
-		ServerTimeMs:       serverMs,
-		VisualCooldownMs:   api.ChestVisualCooldownMs,
-		TemplateCooldownMs: api.ChestTemplateCooldown,
-		Note:               "sin endpoint de listado: estado local de user/me + activity-config",
 	}
 	raw, _ := json.Marshal(resp)
 	return string(raw), nil
 }
 
-// OpenChest es una operación de ESCRITURA real contra /chests/open. Devuelve
-// JSON con la recompensa. No debe llamarse en tests automáticos contra el
-// servidor real; sólo bajo acción explícita del usuario.
+// OpenChest es una operación de ESCRITURA real contra /chests/open. Valida
+// antes disponibilidad (cooldown 0 y clics >= 1000) sin llamar al servidor si
+// no se cumple. Devuelve JSON con la recompensa. No debe llamarse en tests
+// automáticos contra el servidor real; sólo bajo acción explícita del usuario.
 func OpenChest(place string) (string, error) {
+	if place != "left" && place != "right" {
+		return "", api.ErrChestPlaceInvalid
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	client, user, err := b.loadUserAndClient(ctx)
 	if err != nil {
 		return "", err
 	}
-	total := int64(user.TotalClickCount)
-	mu.Lock()
-	if b.eng != nil {
-		total = b.eng.Stats().LocalTotal
-	}
-	mu.Unlock()
-	reward, err := client.OpenChest(ctx, api.ChestOpenRequest{Place: place, ClickNum: total}, total)
+	snap, err := b.chestSnapshot(ctx, client, user)
 	if err != nil {
 		return "", err
+	}
+	var target *api.ChestState
+	for i := range snap.Chests {
+		if snap.Chests[i].Place == place {
+			target = &snap.Chests[i]
+			break
+		}
+	}
+	if target == nil {
+		return "", api.ErrChestNone
+	}
+	if !target.Ready {
+		switch target.Reason {
+		case api.ChestReasonCooldown:
+			return "", &api.ChestError{Reason: "cooldown", Err: api.ErrChestCooldown}
+		case api.ChestReasonNotEnoughClicks:
+			return "", &api.ChestError{Reason: "click_not_enough", Err: api.ErrChestClickNotEnough}
+		default:
+			return "", &api.ChestError{Reason: "cooldown", Err: api.ErrChestCooldown}
+		}
+	}
+	reward, err := client.OpenChest(ctx, api.ChestOpenRequest{Place: place, ClickNum: snap.TotalClickCount}, snap.AvailableClicks)
+	if err != nil {
+		return "", err
+	}
+	// Refresca user/me tras la escritura y ajusta el contador de consumo.
+	if me, meErr := client.Me(ctx); meErr == nil {
+		mu.Lock()
+		b.user = me
+		b.hasUser = true
+		if b.eng != nil {
+			_ = b.eng.SetServerTotal(int64(me.TotalClickCount))
+			b.eng.SetClickConsume(int64(me.TotalClickConsume))
+		}
+		mu.Unlock()
 	}
 	raw, _ := json.Marshal(map[string]any{
 		"ok":            true,

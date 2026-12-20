@@ -417,11 +417,125 @@ func TestAck80013CooldownKeepsPendingSilently(t *testing.T) {
 
 func TestDefaultOptionsRespectServerCooldown(t *testing.T) {
 	o := DefaultOptions()
-	if o.MinInterval != 30*time.Second || o.MaxInterval != 30*time.Second || o.Cooldown != 30*time.Second {
-		t.Fatalf("DefaultOptions = %+v", o)
+	if o.MinInterval != 60*time.Second || o.MaxInterval != 60*time.Second {
+		t.Fatalf("DefaultOptions debe sincronizar cada 60 s: %+v", o)
+	}
+	if o.Cooldown != 30*time.Second {
+		t.Fatalf("cooldown debe ser el piso del servidor (30 s): %+v", o)
+	}
+	if SyncInterval != time.Minute || ServerCooldownFloor != 30*time.Second {
+		t.Fatalf("constantes = %v/%v", SyncInterval, ServerCooldownFloor)
 	}
 	if !IsAckCooldownCode(80013) || !IsAckBelowServerTotalCode(80022) {
 		t.Fatal("códigos de ACK esperados no reconocidos")
+	}
+}
+
+func TestCounterMonotonicOn80013(t *testing.T) {
+	f := &fakeSyncer{code: 80013}
+	e := startedEngine(t, f, Options{})
+	_ = e.SetServerTotal(50)
+	_ = e.AddLocalTaps(5)
+	before := e.Stats()
+	if before.LocalTotal != 55 || before.TotalClickCount != 55 {
+		t.Fatalf("contador antes = %+v", before)
+	}
+	if _, err := e.Flush(context.Background()); !errors.Is(err, ErrAckCooldown) {
+		t.Fatalf("err = %v, quiero ErrAckCooldown", err)
+	}
+	after := e.Stats()
+	if after.LocalTotal < before.LocalTotal {
+		t.Fatalf("el contador retrocedió tras 80013: %d < %d", after.LocalTotal, before.LocalTotal)
+	}
+	// El piso de cooldown evita llamar al servidor antes de tiempo.
+	callsBefore, _ := f.snapshot()
+	_, err := e.Flush(context.Background())
+	if !errors.Is(err, ErrCooldownActive) {
+		t.Fatalf("err = %v, quiero ErrCooldownActive", err)
+	}
+	if !errors.Is(err, ErrAckCooldown) {
+		t.Fatalf("ErrCooldownActive debe envolver ErrAckCooldown: %v", err)
+	}
+	callsAfter, _ := f.snapshot()
+	if len(callsAfter) != len(callsBefore) {
+		t.Fatalf("no debió llamar al servidor durante el cooldown: %v", callsAfter)
+	}
+}
+
+func TestCounterMonotonicOnServerCorrection(t *testing.T) {
+	e := startedEngine(t, &fakeSyncer{}, Options{})
+	_ = e.SetServerTotal(1000)
+	_ = e.AddLocalTaps(10)
+	if got := e.Stats().LocalTotal; got != 1010 {
+		t.Fatalf("total = %d, quiero 1010", got)
+	}
+	// Corrección a la baja del servidor: el visible nunca retrocede.
+	_ = e.SetServerTotal(900)
+	st := e.Stats()
+	if st.ServerTotal != 900 {
+		t.Fatalf("server = %d, quiero 900", st.ServerTotal)
+	}
+	if st.LocalTotal < 1010 {
+		t.Fatalf("el contador retrocedió con corrección del servidor: %d", st.LocalTotal)
+	}
+}
+
+func TestAvailableClicksSeparatedFromTotal(t *testing.T) {
+	e := startedEngine(t, &fakeSyncer{}, Options{})
+	_ = e.SetServerTotal(1200)
+	e.SetClickConsume(300)
+	st := e.Stats()
+	if st.TotalClickCount != 1200 || st.TotalClickConsume != 300 || st.AvailableClicks != 900 {
+		t.Fatalf("stats = %+v", st)
+	}
+	_ = e.AddLocalTaps(50)
+	st = e.Stats()
+	if st.TotalClickCount != 1250 || st.AvailableClicks != 950 {
+		t.Fatalf("stats tras taps = %+v", st)
+	}
+	e.SetClickConsume(1300)
+	if st := e.Stats(); st.AvailableClicks != 0 {
+		t.Fatalf("available no puede ser negativo: %+v", st)
+	}
+}
+
+func TestConfirmationNeverLowersCounter(t *testing.T) {
+	// Taps que llegan durante el vuelo del ACK: la confirmación no los pierde
+	// y el contador visible nunca baja.
+	var e *Engine
+	f := &fakeSyncer{code: 0, onCall: func() { _ = e.AddLocalTaps(5) }}
+	e = startedEngine(t, f, Options{})
+	_ = e.SetServerTotal(500)
+	_ = e.AddLocalTaps(2)
+	before := e.Stats().LocalTotal
+	if _, err := e.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	after := e.Stats()
+	if after.LocalTotal < before {
+		t.Fatalf("el ACK bajó el contador: %d < %d", after.LocalTotal, before)
+	}
+	if after.LocalTotal != 507 || after.Pending != 5 {
+		t.Fatalf("estado tras ACK = %+v, quiero total 507 pending 5", after)
+	}
+}
+
+func TestInFlightTapsPreservedAcross80013(t *testing.T) {
+	var e *Engine
+	f := &fakeSyncer{code: 80013, onCall: func() { _ = e.AddLocalTaps(4) }}
+	e = startedEngine(t, f, Options{})
+	_ = e.SetServerTotal(100)
+	_ = e.AddLocalTaps(1)
+	before := e.Stats().LocalTotal
+	if _, err := e.Flush(context.Background()); !errors.Is(err, ErrAckCooldown) {
+		t.Fatalf("err = %v", err)
+	}
+	st := e.Stats()
+	if st.Pending != 5 {
+		t.Fatalf("taps en vuelo perdidos: %+v", st)
+	}
+	if st.LocalTotal < before {
+		t.Fatalf("contador retrocedió: %d < %d", st.LocalTotal, before)
 	}
 }
 

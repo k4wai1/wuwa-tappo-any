@@ -507,11 +507,18 @@ type ChestReward struct {
 
 // OpenChest abre un cofre (POST /api/frontend/chests/open). Es una escritura
 // real: NUNCA llamar contra el servidor real en tests; usar httptest.Server.
-// totalClickCount es el total acumulado actual; si es >= 0 y menor que
-// click_consume se devuelve click_not_enough sin aceptar la recompensa.
-func (c *Client) OpenChest(ctx context.Context, req ChestOpenRequest, totalClickCount int64) (ChestReward, error) {
+// availableClicks es el acumulado disponible (total - consume); si es >= 0 y
+// menor que el umbral real (1000) o que click_consume se devuelve
+// click_not_enough sin llamar al servidor. req.ClickNum es el acumulado que se
+// envía (cumulativeClickCount del bundle).
+func (c *Client) OpenChest(ctx context.Context, req ChestOpenRequest, availableClicks int64) (ChestReward, error) {
 	if req.Place != "left" && req.Place != "right" {
 		return ChestReward{}, &ChestError{Reason: "place_invalid", Err: ErrChestPlaceInvalid}
+	}
+	// El bundle comprueba wl=1e3 antes de invocar chests/open: 70005 se
+	// previene localmente sin tocar la red.
+	if availableClicks >= 0 && availableClicks < ChestRequiredClicks {
+		return ChestReward{}, &ChestError{Reason: "click_not_enough", Err: ErrChestClickNotEnough}
 	}
 	var out ChestReward
 	err := c.do(ctx, http.MethodPost, PathChestsOpen, req, &out, true)
@@ -533,7 +540,7 @@ func (c *Client) OpenChest(ctx context.Context, req ChestOpenRequest, totalClick
 	if consume <= 0 {
 		return ChestReward{}, &ChestError{Reason: "click_consume_invalid", Err: ErrChestClickConsumeInvalid}
 	}
-	if totalClickCount >= 0 && totalClickCount < consume {
+	if availableClicks >= 0 && availableClicks < consume {
 		return ChestReward{}, &ChestError{Reason: "click_not_enough", Err: ErrChestClickNotEnough}
 	}
 	out.AssetName = strings.TrimSpace(out.AssetName)
@@ -551,23 +558,67 @@ type ChestState struct {
 	RemainingMs      int64  `json:"remaining_ms"`
 	Ready            bool   `json:"ready"`
 	VisualCooldownMs int64  `json:"visual_cooldown_ms"`
+	// RequiredClicks es el umbral del bundle (wl=1e3) para intentar abrir.
+	RequiredClicks int64 `json:"required_clicks"`
+	// AvailableClicks son los clics gastables (total - consume).
+	AvailableClicks int64 `json:"available_clicks"`
+	// MissingClicks = max(0, RequiredClicks - AvailableClicks).
+	MissingClicks int64 `json:"missing_clicks"`
+	// Reason explica por qué no está listo: "", "cooldown",
+	// "not_enough_clicks" o "cooldown_not_enough_clicks".
+	Reason string `json:"reason"`
 }
 
-// ChestStates calcula el estado de left/right a partir de user/me y del reloj
-// de servidor de activity-config.
-func ChestStates(u User, serverTimeMs int64) []ChestState {
+// Motivos de bloqueo de un cofre.
+const (
+	ChestReasonNone            = ""
+	ChestReasonCooldown        = "cooldown"
+	ChestReasonNotEnoughClicks = "not_enough_clicks"
+	ChestReasonBoth            = "cooldown_not_enough_clicks"
+)
+
+// ChestRequiredClicks es el umbral real de clics del bundle
+// (assets_index-Cacuf2dR.js: wl=1e3 antes de llamar a chests/open).
+const ChestRequiredClicks = int64(1000)
+
+// ChestStates calcula el estado de left/right a partir de user/me, del reloj
+// de servidor de activity-config y de los clics disponibles actuales.
+// Ready exige AMBAS condiciones: cooldown == 0 Y available >= required.
+func ChestStates(u User, serverTimeMs, availableClicks int64) []ChestState {
+	if availableClicks < 0 {
+		availableClicks = 0
+	}
 	mk := func(place string, next FlexInt64) ChestState {
 		n := normalizeEpochMs(int64(next))
 		rem := int64(0)
 		if n > 0 && serverTimeMs > 0 && n > serverTimeMs {
 			rem = n - serverTimeMs
 		}
+		missing := ChestRequiredClicks - availableClicks
+		if missing < 0 {
+			missing = 0
+		}
+		inCooldown := rem > 0
+		enough := missing == 0
+		reason := ChestReasonNone
+		switch {
+		case inCooldown && !enough:
+			reason = ChestReasonBoth
+		case inCooldown:
+			reason = ChestReasonCooldown
+		case !enough:
+			reason = ChestReasonNotEnoughClicks
+		}
 		return ChestState{
 			Place:            place,
 			NextTimeMs:       n,
 			RemainingMs:      rem,
-			Ready:            rem == 0,
+			Ready:            !inCooldown && enough,
 			VisualCooldownMs: ChestVisualCooldownMs,
+			RequiredClicks:   ChestRequiredClicks,
+			AvailableClicks:  availableClicks,
+			MissingClicks:    missing,
+			Reason:           reason,
 		}
 	}
 	return []ChestState{

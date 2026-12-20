@@ -48,8 +48,10 @@ Comandos:
   login        login: -web (KrSDK + callback) o por UID (-player-id ... -send-code|-code)
   login-callback  completa el login web con una URL wuwa-buddy://auth/callback?...
   me           muestra el usuario autenticado (GET /api/frontend/user/me)
-  status       muestra configuración, rutas y estado de sesión local
-  tap-test     simula taps y sincroniza el total absoluto (por defecto dry-run)
+  status       muestra configuración, sesión y estado de sync/contador (o usa "cooldown" para el restante)
+  tap-test     simula taps y sincroniza el total absoluto respetando el intervalo de 60 s
+  chests       estado de cofres left/right (solo lectura: cooldown, clics, umbral)
+  chest-open   abre un cofre (-side left|right -yes): escritura real con confirmación
   listen       escucha teclado/ratón por evdev y cuenta taps (dry-run o -live)
   verify-exe   valida SHA-256 y contenedor del instalador BYO-EXE
   extract-assets extrae los assets Brotli a -out o al directorio XDG (-skip-fonts omite woff2)
@@ -71,10 +73,14 @@ func run(args []string) error {
 		return cmdLoginCallback(args[1:])
 	case "me":
 		return cmdMe(args[1:])
-	case "status":
-		return cmdStatus(args[1:])
+	case "status", "cooldown":
+		return cmdStatus(args[1:], args[0] == "cooldown")
 	case "tap-test":
 		return cmdTapTest(args[1:])
+	case "chests":
+		return cmdChests(args[1:])
+	case "chest-open":
+		return cmdChestOpen(args[1:])
 	case "listen":
 		return cmdListen(args[1:])
 	case "verify-exe":
@@ -630,7 +636,7 @@ func cmdMe(args []string) error {
 	return nil
 }
 
-func cmdStatus(args []string) error {
+func cmdStatus(args []string, cooldownOnly bool) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -639,12 +645,20 @@ func cmdStatus(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := printConfig(cfg); err != nil {
-		return err
+	if !cooldownOnly {
+		if err := printConfig(cfg); err != nil {
+			return err
+		}
 	}
 	sess, ok, err := session.LoadOptional()
 	if err != nil {
 		return err
+	}
+	fmt.Printf("sync: intervalo %s (piso de cooldown %s)\n",
+		core.SyncInterval, core.ServerCooldownFloor)
+	fmt.Printf("cooldown restante: %s\n", formatRemainingMs(0))
+	if cooldownOnly {
+		return nil
 	}
 	fmt.Println("Estado local:")
 	fmt.Printf("  sesión guardada:        %t\n", ok)
@@ -657,6 +671,187 @@ func cmdStatus(args []string) error {
 		} else {
 			fmt.Println("  token expira:           desconocido")
 		}
+	}
+	if !ok {
+		return nil
+	}
+	// Lectura de solo lectura de user/me (sin renew-token ni escrituras).
+	client := api.NewClient(baseURL(cfg), sess.InfoToken)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	u, err := client.Me(ctx)
+	if err != nil {
+		fmt.Printf("  user/me:                 error de lectura: %v\n", err)
+		return nil
+	}
+	total := int64(u.TotalClickCount)
+	consume := int64(u.TotalClickConsume)
+	avail := total - consume
+	if avail < 0 {
+		avail = 0
+	}
+	fmt.Printf("  total_click_count:      %d\n", total)
+	fmt.Printf("  total_click_consume:    %d\n", consume)
+	fmt.Printf("  available_clicks:       %d\n", avail)
+	fmt.Printf("  clicks para cofre:      %d (umbral %d)\n", missingClicks(avail), api.ChestRequiredClicks)
+	return nil
+}
+
+func formatRemainingMs(ms int64) string {
+	if ms <= 0 {
+		return "0s (sin cooldown activo en este proceso)"
+	}
+	return (time.Duration(ms) * time.Millisecond).Round(time.Second).String()
+}
+
+func missingClicks(available int64) int64 {
+	if available >= api.ChestRequiredClicks {
+		return 0
+	}
+	return api.ChestRequiredClicks - available
+}
+
+// loadChestSnapshot lee (solo lectura) user/me, activity-config y calcula el
+// estado de cofres. Nunca imprime ni guarda el token.
+func loadChestSnapshot(ctx context.Context, cfg config.Config) (api.User, []api.ChestState, int64, int64, int64, error) {
+	sess, ok, err := session.LoadOptional()
+	if err != nil {
+		return api.User{}, nil, 0, 0, 0, err
+	}
+	if !ok {
+		return api.User{}, nil, 0, 0, 0, errors.New("no hay sesión guardada; ejecuta login primero")
+	}
+	client := api.NewClient(baseURL(cfg), sess.InfoToken)
+	user, err := client.Me(ctx)
+	if err != nil {
+		return api.User{}, nil, 0, 0, 0, err
+	}
+	rawCfg, err := client.ActivityConfig(ctx)
+	if err != nil {
+		return api.User{}, nil, 0, 0, 0, err
+	}
+	var act struct {
+		ServerTime int64 `json:"server_time"`
+	}
+	if err := json.Unmarshal(rawCfg, &act); err != nil {
+		return api.User{}, nil, 0, 0, 0, fmt.Errorf("activity-config inválido: %w", err)
+	}
+	serverMs := api.ServerTimeMs(act.ServerTime, time.Now())
+	total := int64(user.TotalClickCount)
+	consume := int64(user.TotalClickConsume)
+	avail := total - consume
+	if avail < 0 {
+		avail = 0
+	}
+	return user, api.ChestStates(user, serverMs, avail), total, consume, serverMs, nil
+}
+
+func chestReasonDesc(c api.ChestState) string {
+	switch c.Reason {
+	case api.ChestReasonCooldown:
+		return fmt.Sprintf("cooldown %s", formatRemainingMs(c.RemainingMs))
+	case api.ChestReasonNotEnoughClicks:
+		return fmt.Sprintf("faltan %d clics", c.MissingClicks)
+	case api.ChestReasonBoth:
+		return fmt.Sprintf("cooldown %s y faltan %d clics", formatRemainingMs(c.RemainingMs), c.MissingClicks)
+	default:
+		return "listo para abrir"
+	}
+}
+
+func cmdChests(args []string) error {
+	fs := flag.NewFlagSet("chests", flag.ContinueOnError)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, states, total, consume, serverMs, err := loadChestSnapshot(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("server_time (ms):      %d\n", serverMs)
+	fmt.Printf("total_click_count:     %d\n", total)
+	fmt.Printf("total_click_consume:   %d\n", consume)
+	avail := total - consume
+	if avail < 0 {
+		avail = 0
+	}
+	fmt.Printf("available_clicks:      %d\n", avail)
+	fmt.Printf("umbral por cofre:      %d (faltan %d)\n", api.ChestRequiredClicks, missingClicks(avail))
+	for _, c := range states {
+		fmt.Printf("cofre %-5s ready=%t  %s\n", c.Place, c.Ready, chestReasonDesc(c))
+	}
+	return nil
+}
+
+func cmdChestOpen(args []string) error {
+	fs := flag.NewFlagSet("chest-open", flag.ContinueOnError)
+	side := fs.String("side", "", "lado del cofre: left|right")
+	yes := fs.Bool("yes", false, "confirmación explícita de la escritura real")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *side != "left" && *side != "right" {
+		return errors.New("chest-open: -side debe ser left|right")
+	}
+	if !*yes {
+		return errors.New("chest-open: requiere -yes explícito (abre un cofre de verdad)")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, states, total, consume, _, err := loadChestSnapshot(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	avail := total - consume
+	if avail < 0 {
+		avail = 0
+	}
+	var target *api.ChestState
+	for i := range states {
+		if states[i].Place == *side {
+			target = &states[i]
+			break
+		}
+	}
+	if target == nil {
+		return api.ErrChestNone
+	}
+	if !target.Ready {
+		return fmt.Errorf("cofre %s no disponible: %s", *side, chestReasonDesc(*target))
+	}
+
+	// Reconfirmar por user/me antes de la escritura (cooldown 0 y clics >= 1000).
+	_, client, _, err := session.LoadClient(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	reward, err := client.OpenChest(ctx,
+		api.ChestOpenRequest{Place: *side, ClickNum: total}, avail)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Cofre %s abierto: %s (%s) · click_consume=%d\n",
+		*side, reward.AssetName, reward.AssetType, int64(reward.ClickConsume))
+	// Refrescar user/me tras la escritura.
+	if u, meErr := client.Me(ctx); meErr == nil {
+		availNow := int64(u.TotalClickCount) - int64(u.TotalClickConsume)
+		if availNow < 0 {
+			availNow = 0
+		}
+		fmt.Printf("user/me: total=%d consume=%d available=%d\n",
+			int64(u.TotalClickCount), int64(u.TotalClickConsume), availNow)
+	} else {
+		fmt.Printf("aviso: user/me no se pudo refrescar: %v\n", meErr)
 	}
 	return nil
 }
@@ -672,24 +867,40 @@ func (d *drySyncer) Report(_ context.Context, num int64) (int, error) {
 
 func cmdTapTest(args []string) error {
 	fs := flag.NewFlagSet("tap-test", flag.ContinueOnError)
-	taps := fs.Int64("taps", 1, "número de taps locales simulados")
+	taps := fs.Int64("taps", 1, "número de taps locales simulados por lote")
 	live := fs.Bool("live", false, "enviar el total absoluto real por Socket.IO (cr)")
+	repeat := fs.Int("repeat", 1, "número de lotes a acumular/enviar")
+	interval := fs.Duration("interval", core.SyncInterval, "espera entre envíos (por defecto 60 s)")
+	untilAvailable := fs.Int64("until-available", 0, "parar al alcanzar N clics disponibles (p. ej. 1000)")
+	dry := fs.Bool("no-wait", false, "no esperar el intervalo entre lotes")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *taps <= 0 {
 		return errors.New("tap-test: -taps debe ser > 0")
 	}
+	if *repeat <= 0 {
+		return errors.New("tap-test: -repeat debe ser > 0")
+	}
+	if *interval <= 0 {
+		return errors.New("tap-test: -interval debe ser > 0")
+	}
+	if *untilAvailable < 0 {
+		return errors.New("tap-test: -until-available debe ser >= 0")
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 24*time.Hour)
 	defer cancel()
 
 	var (
 		syncer     core.Syncer
 		serverBase int64
+		consume    int64
 		socket     *api.SocketClient
 	)
 	if *live {
@@ -698,32 +909,49 @@ func cmdTapTest(args []string) error {
 			return liveErr
 		}
 		socket, serverBase = liveSess.Socket, liveSess.ServerTotal
+		consume = int64(liveSess.User.TotalClickConsume)
 		defer socket.Close()
 		syncer = socket
 	} else {
 		syncer = &drySyncer{}
 	}
 
-	engine := core.NewEngine(syncer, core.Options{Debounce: 100 * time.Millisecond, MinInterval: 200 * time.Millisecond})
+	engine := core.NewEngine(syncer, core.Options{})
 	if err := engine.Start(); err != nil {
 		return err
 	}
 	if err := engine.SetServerTotal(serverBase); err != nil {
 		return err
 	}
-	if err := engine.AddLocalTaps(*taps); err != nil {
-		return err
+	engine.SetClickConsume(consume)
+	mode := map[bool]string{true: "live cr", false: "dry-run"}[*live]
+	for i := 0; i < *repeat; i++ {
+		if i > 0 && !*dry {
+			fmt.Printf("Esperando %s antes del siguiente envío (intervalo de sync)…\n", *interval)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(*interval):
+			}
+		}
+		if err := engine.AddLocalTaps(*taps); err != nil {
+			return err
+		}
+		before := engine.Stats()
+		sent, err := engine.Flush(ctx)
+		if err != nil {
+			return err
+		}
+		st := engine.Stats()
+		fmt.Printf("Lote %d/%d: taps=%d enviado=%d (%s)\n", i+1, *repeat, *taps, sent, mode)
+		fmt.Printf("  antes: total=%d disponible=%d | después: total=%d disponible=%d ack=%d\n",
+			before.TotalClickCount, before.AvailableClicks,
+			st.TotalClickCount, st.AvailableClicks, st.LastAckCode)
+		if *untilAvailable > 0 && st.AvailableClicks >= *untilAvailable {
+			fmt.Printf("Objetivo alcanzado: %d clics disponibles >= %d\n", st.AvailableClicks, *untilAvailable)
+			break
+		}
 	}
-	st := engine.Stats()
-	fmt.Printf("Antes:  server=%d pending=%d total=%d\n", st.ServerTotal, st.Pending, st.LocalTotal)
-	sent, err := engine.Flush(ctx)
-	if err != nil {
-		return err
-	}
-	st = engine.Stats()
-	fmt.Printf("Enviado: num=%d (%s)\n", sent, map[bool]string{true: "live cr", false: "dry-run"}[*live])
-	fmt.Printf("Después: server=%d pending=%d total=%d ack_code=%d\n",
-		st.ServerTotal, st.Pending, st.LocalTotal, st.LastAckCode)
 	return nil
 }
 
@@ -772,7 +1000,11 @@ func cmdListen(args []string) error {
 
 	opts := core.DefaultOptions()
 	if cfg.FlushIntervalSeconds > 0 {
-		opts.MaxInterval = time.Duration(cfg.FlushIntervalSeconds) * time.Second
+		iv := time.Duration(cfg.FlushIntervalSeconds) * time.Second
+		if iv < core.ServerCooldownFloor {
+			iv = core.ServerCooldownFloor
+		}
+		opts.MaxInterval = iv
 	}
 	engine := core.NewEngine(syncer, opts)
 	if err := engine.Start(); err != nil {

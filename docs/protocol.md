@@ -615,3 +615,47 @@ Detalles de normalización y reglas de UI verificados:
   reensamblar tablas en Go puro; las 8 TrueType usan transformación
   `glyf/loca` de WOFF2 y requieren reconstruir glifos (decodificador WOFF2 Go
   puro o mantener fallback), sin Node/WebView/CGO.
+
+### 9.7 Paso 1/5 del Bloque D — sync 60 s, contador monotónico y cofres en CLI
+
+- **Intervalo de sync**: `core.SyncInterval = 60 s` es el intervalo automático
+  por defecto entre reportes `cr` (`MinInterval`/`MaxInterval`). El piso de
+  seguridad del servidor se mantiene en `core.ServerCooldownFloor = 30 s`
+  (cooldown tras `80013` y mínimo para reintentos o sincronizaciones manuales;
+  `listen` nunca programa por debajo de 30 s aunque
+  `flush_interval_seconds` sea menor).
+- **Contador monotónico**: el total visible
+  (`Stats.LocalTotal` = `Stats.TotalClickCount`) es un máximo histórico: los
+  taps incrementan al instante y ningún ACK (éxito, `80013`, `80022`), error
+  de transporte ni corrección a la baja de `user/me` lo reduce. El ACK de
+  éxito sólo confirma hacia delante (`server = max(server, num)`) y descuenta
+  del pendiente el delta enviado, preservando los taps que llegaron en vuelo.
+  `Stats.AvailableClicks = TotalClickCount - TotalClickConsume` (nunca
+  negativo) separa los clics gastables de cofres del acumulado.
+- **Umbral real de cofres**: `ChestRequiredClicks = 1000`, hardcodeado en el
+  bundle (`assets_index-Cacuf2dR.js`: `wl=1e3` y
+  `if(S.totalClickCount<wl){… 70005 … return}` **antes** de invocar
+  `chests/open`). No es un campo de `activity-config` (que sólo expone
+  `server_time`, `assets_host`, `assets_json_ts`) ni de `user/me`.
+  `totalClickCount` del bundle es el **disponible**
+  (`serverClickTotal - serverClickConsume - serverClickSpend + localClickCount`),
+  mientras que `click_num` enviado es el **acumulado**
+  (`cumulativeClickCount`).
+- **Estado de cofres** (`api.ChestStates(user, serverTimeMs, availableClicks)`):
+  `ready = true` sólo si cooldown == 0 **y** `available >= 1000`. Si no,
+  `Reason` es `cooldown`, `not_enough_clicks` o `cooldown_not_enough_clicks`,
+  con `RemainingMs`, `MissingClicks` (faltan para 1000), `RequiredClicks` y
+  `AvailableClicks`. `70005` se previene localmente sin llamar al servidor.
+- **CLI** (`cmd/cli`): `status`/`cooldown` muestran el intervalo de 60 s, el
+  piso de 30 s, el cooldown restante del proceso y (si hay sesión legible)
+  `total_click_count`, `total_click_consume`, `available_clicks` y cuántos
+  faltan para el umbral; `chests` lista left/right (solo lectura); `chest-open
+  -side left|right -yes` valida disponibilidad, escribe y refresca `user/me`;
+  `tap-test -live -repeat N -interval 60s -until-available 1000` acumula y
+  envía respetando el intervalo (24 h de límite).
+- **Verificación read-only real de este paso**: con el token local,
+  `GET /api/common/activity-config` responde 200 con `server_time` en ms
+  (solo `assets_host`, `assets_json_ts`, `server_time`), mientras que
+  `GET /api/frontend/user/me` sigue devolviendo HTTP 401 `10002`, por lo que
+  el umbral se confirmó leyendo el bundle y `available_clicks` real sigue
+  pendiente de un token válido. No se ejecutó `chest-open` real.

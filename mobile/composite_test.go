@@ -159,7 +159,7 @@ func TestJSONSerializations(t *testing.T) {
 	}
 
 	chests, err := json.Marshal(chestListResponse{
-		Chests:           api.ChestStates(api.User{LeftTreasureChest: 1000, RightTreasureChest: 500}, 100),
+		Chests:           api.ChestStates(api.User{LeftTreasureChest: 1000, RightTreasureChest: 500}, 100, 1200),
 		ServerTimeMs:     100,
 		VisualCooldownMs: api.ChestVisualCooldownMs,
 	})

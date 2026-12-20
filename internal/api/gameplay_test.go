@@ -179,7 +179,7 @@ func TestOpenChestSuccessErrorsAndLocalValidation(t *testing.T) {
 		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if body["place"] != "left" || body["click_num"] != float64(100) {
+		if body["place"] != "left" || body["click_num"] != float64(1000) {
 			t.Errorf("body = %v", body)
 		}
 		switch mode {
@@ -203,17 +203,21 @@ func TestOpenChestSuccessErrorsAndLocalValidation(t *testing.T) {
 	defer srv.Close()
 	c := NewClient(srv.URL, "tok")
 	ctx := context.Background()
-	req := ChestOpenRequest{Place: "left", ClickNum: 100}
+	req := ChestOpenRequest{Place: "left", ClickNum: 1000}
 
 	// Validaciones locales: no deben tocar la red.
-	if _, err := c.OpenChest(ctx, ChestOpenRequest{Place: "middle", ClickNum: 1}, 100); !errors.Is(err, ErrChestPlaceInvalid) {
+	if _, err := c.OpenChest(ctx, ChestOpenRequest{Place: "middle", ClickNum: 1}, 1000); !errors.Is(err, ErrChestPlaceInvalid) {
 		t.Fatalf("place inválido err = %v", err)
 	}
+	// 70005 prevenido antes de llamar: menos de 1000 disponibles.
+	if _, err := c.OpenChest(ctx, req, 999); !errors.Is(err, ErrChestClickNotEnough) {
+		t.Fatalf("menos de 1000 clics err = %v", err)
+	}
 	if hits != 0 {
-		t.Fatalf("place inválido no debe llamar al servidor (hits=%d)", hits)
+		t.Fatalf("validación local no debe llamar al servidor (hits=%d)", hits)
 	}
 
-	reward, err := c.OpenChest(ctx, req, 100)
+	reward, err := c.OpenChest(ctx, req, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +238,7 @@ func TestOpenChestSuccessErrorsAndLocalValidation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		mode = tc.mode
-		_, err := c.OpenChest(ctx, req, 100)
+		_, err := c.OpenChest(ctx, req, 1000)
 		var ce *ChestError
 		if !errors.As(err, &ce) || ce.Reason != tc.reason || !errors.Is(err, tc.sentinel) {
 			t.Errorf("mode %s: err = %v (reason=%v), quiero %s", tc.mode, err, ce, tc.reason)
@@ -249,12 +253,15 @@ func TestOpenChestSuccessErrorsAndLocalValidation(t *testing.T) {
 
 func TestChestStatesAndServerTime(t *testing.T) {
 	u := User{LeftTreasureChest: 1_000_500, RightTreasureChest: 1_000_100}
-	states := ChestStates(u, 1_000_000)
+	states := ChestStates(u, 1_000_000, 1500)
 	if len(states) != 2 {
 		t.Fatalf("states = %+v", states)
 	}
 	if states[0].Place != "left" || states[0].RemainingMs != 500 || states[0].Ready {
 		t.Fatalf("left = %+v", states[0])
+	}
+	if states[0].Reason != ChestReasonCooldown || states[0].RequiredClicks != 1000 || states[0].AvailableClicks != 1500 {
+		t.Fatalf("left motivo/umbral = %+v", states[0])
 	}
 	if states[1].Place != "right" || states[1].RemainingMs != 100 || states[1].Ready {
 		t.Fatalf("right = %+v", states[1])
@@ -262,8 +269,8 @@ func TestChestStatesAndServerTime(t *testing.T) {
 	if states[0].VisualCooldownMs != 30*60*1000 || ChestTemplateCooldown != 5000 {
 		t.Fatalf("cooldowns = %d/%d", states[0].VisualCooldownMs, ChestTemplateCooldown)
 	}
-	ready := ChestStates(User{LeftTreasureChest: 900}, 1_000)
-	if !ready[0].Ready || ready[0].RemainingMs != 0 {
+	ready := ChestStates(User{LeftTreasureChest: 900}, 1_000, 1000)
+	if !ready[0].Ready || ready[0].RemainingMs != 0 || ready[0].Reason != ChestReasonNone {
 		t.Fatalf("cofre pasado debería estar listo: %+v", ready[0])
 	}
 	now := int64(1_700_000_000_000)
@@ -272,6 +279,30 @@ func TestChestStatesAndServerTime(t *testing.T) {
 	}
 	if got := ServerTimeMs(0, time.UnixMilli(now)); got != now {
 		t.Fatalf("ServerTimeMs fallback = %d, quiero %d", got, now)
+	}
+}
+
+func TestChestStatesRequiresCooldownAndClicks(t *testing.T) {
+	u := User{LeftTreasureChest: 500, RightTreasureChest: 0}
+	// Ambos bloqueos: cooldown restante (500 > 100) y clics insuficientes.
+	both := ChestStates(u, 100, 700)
+	if both[0].Ready || both[0].Reason != ChestReasonBoth || both[0].MissingClicks != 300 {
+		t.Fatalf("left ambos bloqueos = %+v", both[0])
+	}
+	// Solo clics: sin cooldown pero con 700 disponibles.
+	onlyClicks := ChestStates(User{LeftTreasureChest: 0}, 100, 700)
+	if onlyClicks[0].Ready || onlyClicks[0].Reason != ChestReasonNotEnoughClicks || onlyClicks[0].MissingClicks != 300 {
+		t.Fatalf("left sin clics = %+v", onlyClicks[0])
+	}
+	// Solo cooldown: clics suficientes.
+	onlyCooldown := ChestStates(User{LeftTreasureChest: 500}, 100, 1000)
+	if onlyCooldown[0].Ready || onlyCooldown[0].Reason != ChestReasonCooldown || onlyCooldown[0].MissingClicks != 0 {
+		t.Fatalf("left en cooldown = %+v", onlyCooldown[0])
+	}
+	// Listo: sin cooldown y exactamente 1000 clics.
+	ready := ChestStates(User{LeftTreasureChest: 0}, 100, 1000)
+	if !ready[0].Ready || ready[0].Reason != ChestReasonNone {
+		t.Fatalf("left listo = %+v", ready[0])
 	}
 }
 
@@ -308,7 +339,7 @@ func TestBagsListAcceptsDirectArrayAndWrapper(t *testing.T) {
 func TestChestStatesNormalizesEpochSeconds(t *testing.T) {
 	// Epoch real en segundos (~1.7e9) se normaliza a ms.
 	u := User{LeftTreasureChest: 1_700_000_100, RightTreasureChest: 1_700_000_000}
-	states := ChestStates(u, 1_700_000_000_000)
+	states := ChestStates(u, 1_700_000_000_000, 1000)
 	if states[0].NextTimeMs != 1_700_000_100_000 || states[0].RemainingMs != 100_000 || states[0].Ready {
 		t.Fatalf("left segundos = %+v", states[0])
 	}

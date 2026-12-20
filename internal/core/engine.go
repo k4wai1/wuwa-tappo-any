@@ -23,6 +23,15 @@ const (
 	AckContinueBelowCode = 80022
 )
 
+const (
+	// SyncInterval es el intervalo automático por defecto entre reportes `cr`
+	// (60 s) para reducir peticiones.
+	SyncInterval = 60 * time.Second
+	// ServerCooldownFloor es el cooldown mínimo real del servidor tras un ACK
+	// 80013: piso de seguridad para reintentos y sincronizaciones manuales.
+	ServerCooldownFloor = 30 * time.Second
+)
+
 // Syncer abstrae el envío del total absoluto por el socket.
 // Devuelve el código del ACK (`c`) o un error de transporte/protocolo.
 type Syncer interface {
@@ -67,6 +76,9 @@ var (
 	// ErrAckCooldown indica el ACK 80013: reporte rechazado por frecuencia;
 	// los pendientes se conservan y el reintento se difiere Cooldown.
 	ErrAckCooldown = errors.New("core: ACK en cooldown")
+	// ErrCooldownActive indica que el piso de cooldown local impidió enviar
+	// (no se llamó al servidor). Envuelve ErrAckCooldown.
+	ErrCooldownActive = fmt.Errorf("core: cooldown activo, envío diferido: %w", ErrAckCooldown)
 	// ErrSessionInvalid indica un ACK con código de sesión inválida.
 	ErrSessionInvalid = errors.New("core: sesión inválida")
 	// ErrStaleSync indica que el ACK corresponde a una sesión/total ya reemplazado.
@@ -91,8 +103,8 @@ func IsAckCooldownCode(code int) bool { return code == AckCooldownCode }
 func IsAckBelowServerTotalCode(code int) bool { return code == AckContinueBelowCode }
 
 // Options controla el debounce/throttling de Run. Los valores cero usan los
-// valores por defecto (debounce 500 ms, mínimo y máximo 30 s entre envíos,
-// cooldown 30 s para ACK 80013).
+// valores por defecto (debounce 500 ms, mínimo y máximo 60 s entre envíos,
+// piso de cooldown 30 s para ACK 80013).
 type Options struct {
 	Debounce     time.Duration
 	MinInterval  time.Duration
@@ -102,14 +114,14 @@ type Options struct {
 }
 
 // DefaultOptions devuelve una configuración conservadora para el socket.
-// El servidor rechaza con 80013 los reportes demasiado frecuentes: el cliente
-// original reporta cada ~30 s (y difiere 30 s el reintento tras 80013).
+// El servidor rechaza con 80013 los reportes demasiado frecuentes: se reporta
+// cada 60 s y se difiere el reintento tras 80013 el piso de 30 s del servidor.
 func DefaultOptions() Options {
 	return Options{
 		Debounce:     500 * time.Millisecond,
-		MinInterval:  30 * time.Second,
-		MaxInterval:  30 * time.Second,
-		Cooldown:     30 * time.Second,
+		MinInterval:  SyncInterval,
+		MaxInterval:  SyncInterval,
+		Cooldown:     ServerCooldownFloor,
 		FlushTimeout: 10 * time.Second,
 	}
 }
@@ -139,15 +151,24 @@ func (o Options) normalized() Options {
 
 // Stats es una foto consistente del estado del contador.
 type Stats struct {
-	State         State
-	ServerTotal   int64
-	Pending       int64
-	LocalTotal    int64
-	LastAckCode   int
-	HasAck        bool
-	LastSync      time.Time
-	LastError     string
-	SyncedReports int64
+	State       State
+	ServerTotal int64
+	Pending     int64
+	// LocalTotal es el contador visible monotónico: nunca retrocede por ACK,
+	// error, cooldown ni una corrección del servidor a la baja.
+	LocalTotal int64
+	// TotalClickCount es el acumulado monotónico (alias de LocalTotal).
+	TotalClickCount int64
+	// TotalClickConsume son los clics ya gastados (cofres) conocidos.
+	TotalClickConsume int64
+	// AvailableClicks = TotalClickCount - TotalClickConsume (nunca negativo):
+	// clics gastables para abrir cofres.
+	AvailableClicks int64
+	LastAckCode     int
+	HasAck          bool
+	LastSync        time.Time
+	LastError       string
+	SyncedReports   int64
 	// CooldownRemainingMs es el tiempo restante del cooldown de 80013 (~30 s)
 	// o 0 si no hay cooldown activo para la revisión actual.
 	CooldownRemainingMs int64
@@ -156,19 +177,21 @@ type Stats struct {
 // Engine acumula taps locales y sincroniza el total absoluto.
 // Toda su API es segura para uso concurrente.
 type Engine struct {
-	mu       sync.Mutex
-	flushMu  sync.Mutex
-	state    State
-	syncer   Syncer
-	opts     Options
-	server   int64
-	pending  int64
-	epoch    uint64
-	lastAck  int
-	hasAck   bool
-	lastSync time.Time
-	lastErr  error
-	reports  int64
+	mu        sync.Mutex
+	flushMu   sync.Mutex
+	state     State
+	syncer    Syncer
+	opts      Options
+	server    int64
+	pending   int64
+	highWater int64
+	consume   int64
+	epoch     uint64
+	lastAck   int
+	hasAck    bool
+	lastSync  time.Time
+	lastErr   error
+	reports   int64
 
 	cooldownUntil time.Time
 	cooldownEpoch uint64
@@ -211,13 +234,17 @@ func (e *Engine) Stop() error {
 
 // SetServerTotal fija el total autoritativo del servidor (p. ej. el recibido
 // de `user/me`). Los taps locales pendientes se conservan y se suman al total
-// absoluto en el próximo sync. Invalida cualquier sync en vuelo.
+// absoluto en el próximo sync. Invalida cualquier sync en vuelo. El contador
+// visible es monotónico: una corrección a la baja no lo reduce.
 func (e *Engine) SetServerTotal(total int64) error {
 	if total < 0 {
 		return ErrInvalidTotal
 	}
 	e.mu.Lock()
 	e.server = total
+	if total > e.highWater {
+		e.highWater = total
+	}
 	e.epoch++
 	e.mu.Unlock()
 	select {
@@ -225,6 +252,16 @@ func (e *Engine) SetServerTotal(total int64) error {
 	default:
 	}
 	return nil
+}
+
+// SetClickConsume fija los clics ya gastados (total_click_consume de user/me).
+func (e *Engine) SetClickConsume(n int64) {
+	if n < 0 {
+		n = 0
+	}
+	e.mu.Lock()
+	e.consume = n
+	e.mu.Unlock()
 }
 
 // AddLocalTaps registra n taps locales. Solo acepta taps en estado Running.
@@ -239,6 +276,7 @@ func (e *Engine) AddLocalTaps(n int64) error {
 		return fmt.Errorf("%w: no se aceptan taps en %s", ErrInvalidState, state)
 	}
 	e.pending += n
+	e.highWater += n
 	e.mu.Unlock()
 	select {
 	case e.notify <- struct{}{}:
@@ -278,15 +316,26 @@ func (e *Engine) NextTotal() (num int64, ok bool) {
 func (e *Engine) Stats() Stats {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	visible := e.server + e.pending
+	if e.highWater > visible {
+		visible = e.highWater
+	}
+	avail := visible - e.consume
+	if avail < 0 {
+		avail = 0
+	}
 	s := Stats{
-		State:         e.state,
-		ServerTotal:   e.server,
-		Pending:       e.pending,
-		LocalTotal:    e.server + e.pending,
-		LastAckCode:   e.lastAck,
-		HasAck:        e.hasAck,
-		LastSync:      e.lastSync,
-		SyncedReports: e.reports,
+		State:             e.state,
+		ServerTotal:       e.server,
+		Pending:           e.pending,
+		LocalTotal:        visible,
+		TotalClickCount:   visible,
+		TotalClickConsume: e.consume,
+		AvailableClicks:   avail,
+		LastAckCode:       e.lastAck,
+		HasAck:            e.hasAck,
+		LastSync:          e.lastSync,
+		SyncedReports:     e.reports,
 	}
 	if e.lastErr != nil {
 		s.LastError = e.lastErr.Error()
@@ -303,7 +352,10 @@ func (e *Engine) Stats() Stats {
 // Un ACK con código 0/200 confirma el envío: serverTotal pasa a ser num y se
 // descuenta el delta enviado (los taps añadidos durante el vuelo se conservan).
 // Cualquier otro código deja el pendiente intacto y devuelve ErrAckRejected o
-// ErrSessionInvalid. Devuelve el total enviado si tuvo éxito.
+// ErrSessionInvalid. Si el piso de cooldown local sigue activo no se llama al
+// servidor y devuelve ErrCooldownActive (envolviendo ErrAckCooldown).
+// El contador visible nunca retrocede: el ACK solo confirma hacia delante.
+// Devuelve el total enviado si tuvo éxito.
 func (e *Engine) Flush(ctx context.Context) (int64, error) {
 	e.flushMu.Lock()
 	defer e.flushMu.Unlock()
@@ -316,6 +368,11 @@ func (e *Engine) Flush(ctx context.Context) (int64, error) {
 	if e.syncer == nil {
 		e.mu.Unlock()
 		return 0, ErrNoSyncer
+	}
+	if !e.cooldownUntil.IsZero() && e.cooldownEpoch == e.epoch && time.Now().Before(e.cooldownUntil) {
+		rem := time.Until(e.cooldownUntil).Milliseconds()
+		e.mu.Unlock()
+		return 0, fmt.Errorf("%w: code %d (%d ms)", ErrCooldownActive, AckCooldownCode, rem)
 	}
 	sentDelta := e.pending
 	base := e.server
@@ -341,7 +398,13 @@ func (e *Engine) Flush(ctx context.Context) (int64, error) {
 	e.lastSync = time.Now()
 	if IsSuccessCode(code) {
 		// Aplicar el ACK por código: el servidor confirma exactamente sentNum.
-		e.server = sentNum
+		// Solo avanza: nunca reduce server/highWater por debajo de lo logrado.
+		if sentNum > e.server {
+			e.server = sentNum
+		}
+		if sentNum > e.highWater {
+			e.highWater = sentNum
+		}
 		e.pending -= sentDelta
 		if e.pending < 0 {
 			e.pending = 0
