@@ -70,7 +70,9 @@ type ComposeSpec struct {
 // Compose construye un único bitmap RGBA no premultiplicado alineado al tamaño
 // base del pet. Cada capa se escala de forma relativa al lienzo (aunque su
 // resolución nativa sea distinta), se desplaza por sus offsets y se pinta en
-// orden de z-index estable (body < head < accessory para z=2; accessory z=3).
+// orden de z-index estable (head < body < accessory para z=2; accessory z=3).
+// En el DOM original la cara va antes que el cuerpo con el mismo z-index, así
+// que el cuerpo (brazos) queda por encima de la cabeza.
 func Compose(spec ComposeSpec) (*image.NRGBA, error) {
 	if spec.BaseW <= 0 || spec.BaseH <= 0 {
 		return nil, errors.New("pet: tamaño base inválido")
@@ -118,9 +120,9 @@ func Compose(spec ComposeSpec) (*image.NRGBA, error) {
 
 func layerTieRank(name string) int {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "body":
-		return 0
 	case "head":
+		return 0
+	case "body":
 		return 1
 	case "accessory":
 		return 2

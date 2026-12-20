@@ -117,21 +117,21 @@ func TestComposeZIndexOffsetsMixedResolutionsAndModes(t *testing.T) {
 	if c.B != 255 || c.R != 0 || c.G != 0 {
 		t.Fatalf("accesorio z3 debe quedar encima (centro=%+v)", c)
 	}
-	// Offset 10: a la izquierda del accesorio se ve la cabeza (verde) sobre cuerpo.
+	// Offset 10: a la izquierda del accesorio se ve el cuerpo (rojo) sobre la cabeza.
 	c = img.NRGBAAt(5, 50)
-	if c.G != 255 || c.R != 0 {
-		t.Fatalf("head z2 debe quedar sobre body y fuera del offset del accesorio: %+v", c)
+	if c.R != 255 || c.G != 0 {
+		t.Fatalf("body z2 debe quedar sobre head y fuera del offset del accesorio: %+v", c)
 	}
 
-	// Sin accesorio: cabeza (z2) gana el empate sobre cuerpo.
+	// Sin accesorio: cuerpo (z2) gana el empate sobre cabeza.
 	img2, err := Compose(ComposeSpec{BaseW: 100, BaseH: 100, Mode: ResolutionNative, Layers: []ComposeLayer{
 		{Name: "head", Image: head, Z: 2}, {Name: "body", Image: body, Z: 2},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := img2.NRGBAAt(50, 50); c.G != 255 || c.R != 0 {
-		t.Fatalf("cabeza debe pintarse sobre cuerpo: %+v", c)
+	if c := img2.NRGBAAt(50, 50); c.R != 255 || c.G != 0 {
+		t.Fatalf("cuerpo debe pintarse sobre cabeza: %+v", c)
 	}
 
 	half, err := Compose(ComposeSpec{BaseW: 100, BaseH: 100, Mode: ResolutionHalf, Layers: base})
@@ -172,10 +172,13 @@ func TestComposePremultipliedAndPNG(t *testing.T) {
 	}
 }
 
-func TestComposeTieBreakDeterministicBodyThenHead(t *testing.T) {
+func TestComposeTieBreakDeterministicHeadThenBody(t *testing.T) {
+	// El motor escala cada capa al lienzo, así que ambas cubren todo el lienzo
+	// y se solapan por completo: el desempate decide el color final.
 	body := solidNRGBA(20, 20, color.NRGBA{R: 255, A: 255})
 	head := solidNRGBA(20, 20, color.NRGBA{G: 255, A: 255})
-	// Mismo z=2 en órdenes distintos: el desempate por nombre deja head encima.
+	// Mismo z=2 en órdenes distintos: el desempate por nombre deja body encima
+	// (brazos sobre la cara, como el DOM original).
 	for _, order := range [][]ComposeLayer{
 		{{Name: "head", Image: head, Z: 2}, {Name: "body", Image: body, Z: 2}},
 		{{Name: "body", Image: body, Z: 2}, {Name: "head", Image: head, Z: 2}},
@@ -184,9 +187,22 @@ func TestComposeTieBreakDeterministicBodyThenHead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c := img.NRGBAAt(10, 10); c.G != 255 || c.R != 0 {
+		if c := img.NRGBAAt(10, 10); c.R != 255 || c.G != 0 {
 			t.Fatalf("orden %v: tie-break no determinista, pixel=%+v", order, c)
 		}
+	}
+	// El accesorio (z=3) siempre por encima.
+	acc := solidNRGBA(20, 20, color.NRGBA{B: 255, A: 255})
+	img, err := Compose(ComposeSpec{BaseW: 20, BaseH: 20, Mode: ResolutionNative, Layers: []ComposeLayer{
+		{Name: "accessory", Image: acc, Z: 3},
+		{Name: "body", Image: body, Z: 2},
+		{Name: "head", Image: head, Z: 2},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := img.NRGBAAt(10, 10); c.B != 255 || c.R != 0 || c.G != 0 {
+		t.Fatalf("accesorio z3 debe quedar encima, pixel=%+v", c)
 	}
 }
 

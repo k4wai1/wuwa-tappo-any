@@ -126,8 +126,8 @@ func TestComposeZIndexMixedResolutionsMobile(t *testing.T) {
 	if c := img.NRGBAAt(60, 45); c.B != 255 || c.R != 0 {
 		t.Fatalf("accesorio debe estar encima: %+v", c)
 	}
-	if c := img.NRGBAAt(2, 45); c.G != 255 || c.R != 0 {
-		t.Fatalf("cabeza debe estar sobre cuerpo fuera del accesorio: %+v", c)
+	if c := img.NRGBAAt(2, 45); c.R != 255 || c.G != 0 {
+		t.Fatalf("cuerpo debe estar sobre cabeza fuera del accesorio: %+v", c)
 	}
 }
 

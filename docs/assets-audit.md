@@ -220,6 +220,10 @@ es un compositor de capas PNG estáticas animado por CSS/JS.
   - `img.cat.cat-stack__face` (cabeza): `position:absolute; left:0; top:0;
     z-index:2`.
   - `img.cat.cat-stack__base` (cuerpo): `position:relative; z-index:2`.
+  - En la plantilla `__face` va antes que `__base` y ambos comparten
+    `z-index:2`, así que el cuerpo (brazos/manos) se pinta **por encima** de la
+    cabeza; coincide con el `character_atlas` precompuesto (p. ej. la pata
+    delante de la cara en `role_1502_1001`).
   - `img.cat.cat-stack__layer` (accesorio): `position:absolute; left:0;
     top:0; z-index:3`, con `transform: translate(...)` inline (`pn`).
   - Capa de burbujas `local-emotion-bubble-layer` en `z-index:12`.
@@ -434,3 +438,147 @@ tablas; algunas con transformación `glyf/loca` de WOFF2 y otras con `CFF `):
 - El catálogo `appearance_asset.json` se parsea una sola vez por proceso y
   `Root` (caché compartida en `internal/assetcache`); el índice de nombres del
   BYO-EXE también se construye una vez.
+
+### 9.7 Cofres y burbuja: PNG, composición y animación (código original)
+
+Revisado en el bundle web de la app (`assets/index-DgN7tvXV.css`,
+`assets/index-0FdLwWnc.js`, `assets/index-Cacuf2dR.js` y
+`assets/switchDisplayMonitor-BXKWguTn.js`). Todos los PNG viven en origen en
+`/src/assets/img/<nombre>.png` y Vite los emite como
+`assets/<nombre>-<hash>.png`; los menores de ~4 KB se inlinean como
+`data:image/png;base64,...` dentro de `index-0FdLwWnc.js`. Nada de esto se
+guarda en el repo.
+
+#### 9.7.1 Inventario exacto de PNG de cofres
+
+Bases (402×402, las del popup principal), bases alternativas (512×512, solo
+`synthesis-success`), máscaras y efectos; datos tomados de `manifest.json` de
+la copia truncada salvo donde se indica.
+
+| Recurso origen | Archivo emitido / hash Vite | Dim. | Bytes | Uso |
+|---|---|---|---|---|
+| `chest-base-green.png` | `assets/chest-base-green-Cjinxc87.png` | 402×402* | —* | Base nivel 1 (`common`), popular |
+| `chest-base-green2.png` | `assets/chest-base-green2-B7rOx7lH.png` | 512×512 | 12 662 | Base nivel 1 en síntesis |
+| `chest-base-blue.png` | `assets/chest-base-blue-C9khToQ6.png` | 402×402 | 22 404 | Base nivel 2 (`uncommon`), popular |
+| `chest-base-blue2.png` | `assets/chest-base-blue2-C5fw8WJ5.png` | 512×512 | 12 412 | Base nivel 2 en síntesis |
+| `chest-base-purple.png` | `assets/chest-base-purple-B-cxm8kC.png` | 402×402 | 21 319 | Base nivel 3 (`rare`), popular |
+| `chest-base-purple2.png` | `assets/chest-base-purple2-B_oZ4Zmn.png` | 512×512 | 12 251 | Base nivel 3 en síntesis |
+| `chest-base-gold.png` | `assets/chest-base-gold-BKP4rDVz.png` | 402×402 | 46 965 | Base nivel 4 (`epic`), popular |
+| `chest-base-gold2.png` | `assets/chest-base-gold2-CkeOQBEG.png` | 512×512 | 42 619 | Base nivel 4 en síntesis |
+| `chest-base-mask.png` | `assets/chest-base-mask-BiegO2aN.png` | 402×402 | 8 938 | `mask-image` del premio (`.prize-layer`) |
+| `chest-base-mask2.png` | `assets/chest-base-mask2-BqJrBxMz.png` | 402×402 | 8 392 | `mask-image` del icono de tipo (`.icon-layer`) |
+| `chest-base-gold-mask.png` | `assets/chest-base-gold-mask-CPxqQ0gi.png` | 359×359 | 12 936 | Solo en `uiImageUrlMap`/precarga; sin uso en CSS ni plantillas |
+| `green-star.png` | `assets/green-star-p7C4YQNP.png` | 209×157* | —* | Estrellas nivel 1 (referenciado en JS) |
+| `blue-star.png` | `assets/blue-star-_bFKRIjT.png` | 209×157 | 9 058 | Estrellas nivel 2 |
+| `purple-star.png` | `assets/purple-star-Bt6MA_zB.png` | 209×157 | 10 631 | Estrellas nivel 3 |
+| `gold-star.png` | `assets/gold-star-Dl994PIs.png` | 209×157 | 15 754 | Estrellas nivel 4 |
+| `purple-ray.png` | `assets/purple-ray-C1PmrCvF.png` | 120×120 | 20 583 | Rayos giratorios nivel 3 |
+| `gold-ray.png` | `assets/gold-ray-CSyzYeGB.png` | 120×120 | 20 837 | Rayos giratorios nivel 4 |
+| `ribbons-blue.png` | `assets/ribbons-blue-DkxlWDHD.png` | 690×361 | 36 720 | Cintas nivel 2 |
+| `ribbons-purple.png` | `assets/ribbons-purple-TsMgf6e5.png` | 690×361 | 7 756 | Cintas nivel 3 |
+| `ribbons-gold.png` | `assets/ribbons-gold-BMkqBO3j.png` | 690×361 | 7 873 | Cintas nivel 4 |
+
+\* `chest-base-green-Cjinxc87.png` (402×402 en el inventario oficial) y
+`green-star-p7C4YQNP.png` no están en `wuwa-app.exe` (app truncada de 66 MB,
+SHA `0d757ea7…`); se deducen del CSS/JS y del `assets-inventory.md` completo.
+El resto sí está en el `manifest.json` local (105 assets). Los 11 `chest-*`
+del inventario completo suman 222 915 B.
+
+`uiImageUrlMap` (156 entradas en `index-0FdLwWnc.js`) mapea cada
+`/src/assets/img/*.png` a su binding `__vite_glob_0_N`; `chest-base-*` son
+`__vite_glob_0_13..0_23` y `bubble.png` es `__vite_glob_0_12`.
+`preloadAppUiImages()` precarga todos los valores con concurrencia 8 y
+timeout de 4 s (`UI_IMAGE_PRELOAD_TIMEOUT_MS=4e3`).
+
+#### 9.7.2 Mapeo rareza → nivel → assets y plantilla DOM
+
+- `normalizeBagRarity(rarity)` y `chestDropLevel` (`index-0FdLwWnc.js`):
+  `common→1`, `uncommon→2`, `rare→3`, `epic→4`, desconocido→1.
+- `chestDropFxUrlsForLevel`: nivel 1 `[baseGreen, greenStar]`; nivel 2
+  `[baseBlue, blueStar, ribbonsBlue]`; nivel 3 `[basePurple, purpleStar,
+  ribbonsPurple, purpleRay]`; nivel 4 `[baseGold, goldRay, goldStar,
+  ribbonsGold]`.
+- `ChestDropMotion` (`switchDisplayMonitor-BXKWguTn.js`) recibe
+  `prizeSrc, rarity, assetType, label, isDuplicate, mode ("drop"|"pop"),
+  autoplay, playing, shown, persist`; calcula `level-1..4`, rareza
+  `chest-reward-popup--{common,uncommon,rare,epic}`, tipo
+  `chest-reward-popup--{asset_type}` y añade `active`, `playing`, `shown`,
+  `settled`, `chest-drop-motion--pop`.
+- Estructura: `.chest-drop-motion-root.chest-reward-popup.chest-drop-motion`
+  → `.drop-group` con `.quality-layer` (`purple-rays`/`gold-rays` + `.ray-spin`,
+  `*-stars` con `.star-piece`, `*-ribbons` con `.ribbon-piece`), cuatro
+  `.base-layer.base-{green,blue,purple,gold}` (solo se ve la del nivel),
+  `.prize-layer > img.prize-image`, `.icon-layer`, y
+  `.chest-reward-popup__label` (clase `--new-type` si no es duplicado y el
+  tipo es `character_skin[_atlas]`/`accessory[_atlas]`/`emote[_atlas]`).
+- El premio llega de `POST /api/frontend/chests/open`:
+  `{asset_id, asset_name, asset_type, rarity_type}`; `resolveChestRewardImageUrl`
+  (`resolveBagAppearanceImageUrl`) construye la URL del PNG de apariencia
+  (catálogo/atlas o `bagAppearanceAssetPath` como fallback). En la cola de
+  recompensas de `index-Cacuf2dR.js`, cada entrada se añade con `shown:false`,
+  pasa a `shown:true` a los **2500 ms** (`CHEST_DROP_PLAY_MS`) y se retira a
+  los **3000 ms** (`CHEST_DROP_PLAY_MS + CHEST_DROP_FADE_MS`); la precarga de
+  efectos (`preloadChestDropMotionAssets`) usa timeout de **2000 ms**
+  (`CHEST_DROP_PRELOAD_MS`).
+
+#### 9.7.3 Geometría y animación CSS
+
+- Contenedor de popups en la ventana: `.chest-reward-popup-layer`
+  (`position:absolute; width:180px; height:200px; top:0; right:0;
+  z-index:13; pointer-events:none`), con el popup escalado a `0.9` desde
+  `center top`. El popup base mide 260×260 y se centra horizontalmente
+  (`left:50%; margin-left:-130px; top:-180px`).
+- `.drop-group` ocupa `left/top:14.2857%` y `71.4286%` de tamaño (≈
+  1/7 de margen, 5/7 de caja). `.base-layer` y `.prize-layer` van en
+  `left/top:18.4417%` y `62.77%`; `.prize-layer` usa
+  `mask-image: url(chest-base-mask-*.png)` con `img` al 110 % y
+  `object-fit:cover`; `.icon-layer` usa `mask-image:
+  url(chest-base-mask2-*.png)` y un `::after` de 28×28 con icono PNG inline
+  según tipo (`emote`/`accessory`/`character_skin`) y color `#fef6dd`.
+  Estrellas: `left:4.1667%; top:17.5%; width:91.7575%; height:68.3333%`.
+  Rayos: `left/top:-5%; width/height:110%`. Cintas: `inset:0;
+  transform-origin:50% 80%`, `img` al `height:56.425%` con offsets propios.
+- Colores del label por rareza: `common #cfe6ba`, `uncommon #bac9e6`,
+  `rare #eec2e6`, `epic #f9998c`; tamaño 17 px (22 px en `--new-type`).
+- `playing` dispara: `chest-drop-group-in .7s cubic-bezier(.16,.72,.28,1)` en
+  `.drop-group` (o `chest-drop-group-pop` si `mode=pop`); `base-land .56s` y
+  `prize-lift .56s` (o `prize-pop`) con retardo `.2s`;
+  `gold-ray-reveal .48s ease-out .08s`; piezas (`star`/`ribbon`) `.8s`
+  retardo `.2s` con rebote `cubic-bezier(.16,.72,.28,1)`; label
+  `chest-reward-label-in .45s .2s`. En `level-3/4` los rayos giran
+  indefinidamente con `chest-drop-gold-ray-spin 3.2s linear .08s infinite`.
+  `prefers-reduced-motion: reduce` reduce todas esas animaciones a
+  `0.01ms` y una iteración.
+- `settled`/`shown` dejan el grupo visible (`opacity:1; translateY(0)`),
+  ocultan las piezas y muestran el label.
+- Las variantes `*2` (512×512) sustituyen la base solo dentro de
+  `.synthesis-main .synthesis-success` (popup de síntesis); el resto de
+  contextos usa las bases de 402×402. `chest-base-gold-mask` no aparece en
+  ninguna regla ni plantilla.
+
+#### 9.7.4 `bubble.png` y `RewardCountdownBubble`
+
+- `bubble.png` (origen `/src/assets/img/bubble.png`) mide **196×99**, pesa
+  **3 658 B** (SHA-256 del PNG decodificado
+  `3d18a535fd87c8221eb239fcadd14f81921eb10a6b7b2192ae32ba6fc25a4f00`) y
+  Vite lo inlinea como `data:image/png;base64,…` en `__vite_glob_0_12`
+  (`uiImageUrlMap["/src/assets/img/bubble.png"]`). La misma cadena base64 se
+  duplica como constante `If` en `index-Cacuf2dR.js`.
+- Se usa en el componente `RewardCountdownBubble` (props `progress` 0..1 y
+  `text`): dos `<svg viewBox="-8 -10 212 119">` con `<image x="0" y="0"
+  width="196" height="99" href=If>`; el segundo aplica alfa filtro/máscara
+  (`feColorMatrix` + `feComposite`/`<mask>`) para el relleno de progreso y
+  dibuja la barra `reward-countdown__bar` (`pathLength=100`, `stroke-dasharray:
+  calc(var(--progress) * 100) 100`, transición `.9s linear`) más el texto
+  centrado `mm:ss`. CSS: `.reward-countdown` con `--scale:.3` y tamaño
+  `calc(212px * var(--scale))`; texto `#8e5e43`.
+- Se muestra en los anclajes del cofre (`reward-anchor--left/right`) cuando
+  el cofre no está listo (en lugar del botón `reward-btn`), con
+  `progress = remaining / cooldown` (`zc(e,t)`) y texto `Kc(ceil(restante/1000))`
+  cuando hay sesión iniciada. El resto del cofre (`left_treasure_chest`,
+  `right_treasure_chest`) y el cooldown visual local de 30 min ya están en
+  9.4.
+- No confundir con las burbujas de emote: `.local-emotion-bubble-layer`
+  (z-index 12) contiene `.local-emotion-bubble` con
+  `.local-emotion-bubble__img` de 80×80 px; su `src` es el PNG del emote del
+  catálogo (`emote/<fileKey>.png`), no `bubble.png`.
