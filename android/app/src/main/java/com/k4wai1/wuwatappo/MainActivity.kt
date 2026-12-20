@@ -395,7 +395,7 @@ class MainActivity : Activity() {
         io.execute {
             try {
                 // 0 = automático; FrameDelayMs decide el valor efectivo (30 FPS).
-                Mobile.setRenderPrefs(fps, gpu)
+                Mobile.setRenderPrefs(fps.toLong(), gpu)
                 bumpOverlayRefresh()
             } catch (t: Throwable) {
                 runOnUiThread { syncFpsSelection() }
@@ -568,7 +568,7 @@ class MainActivity : Activity() {
         image.setImageDrawable(null)
         io.execute {
             val bmp = try {
-                val png = Mobile.thumbnail(kind, row.id, PREVIEW_PX.toLong())
+                val png = Mobile.thumbnail(kind, row.id, PREVIEW_PX)
                 if (png.isEmpty()) {
                     null
                 } else {

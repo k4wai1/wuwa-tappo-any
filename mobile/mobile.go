@@ -567,7 +567,7 @@ func decodeImageFile(path string) (image.Image, error) {
 // ChestPopupPNG compone el popup de cofre del nivel indicado (1..4) a size px:
 // usa el PNG base del BYO-EXE si está y, si no, una versión simplificada con la
 // paleta original. Devuelve vacío si aún no hay Init.
-func ChestPopupPNG(level int32, size int32) ([]byte, error) {
+func ChestPopupPng(level int32, size int32) ([]byte, error) {
 	mu.Lock()
 	inited := b.inited
 	mu.Unlock()
@@ -938,7 +938,7 @@ func FrameDelayMs() int64 {
 }
 
 // GPURenderEnabled indica si Android debe usar render por GPU (experimental).
-func GPURenderEnabled() bool {
+func GpuRenderEnabled() bool {
 	mu.Lock()
 	defer mu.Unlock()
 	return b.cfg.GPURender
