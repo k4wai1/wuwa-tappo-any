@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"image/png"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/k4wai1/wuwa-tappo-any/internal/assetcache"
 	"github.com/k4wai1/wuwa-tappo-any/internal/config"
 )
 
@@ -245,5 +247,54 @@ func TestLanguagePreferencePersists(t *testing.T) {
 	}
 	if err := SetLanguage("fr"); err == nil {
 		t.Fatal("fr no debe aceptarse")
+	}
+}
+
+func TestThumbnailScalesCachedCharacter(t *testing.T) {
+	data := t.TempDir()
+	cache := t.TempDir()
+	dir := filepath.Join(cache, "cache", config.AppDirName, "assets")
+	if err := os.MkdirAll(filepath.Join(dir, "character"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewNRGBA(image.Rect(0, 0, 120, 60))
+	for i := range img.Pix {
+		img.Pix[i] = 200
+	}
+	f, err := os.Create(filepath.Join(dir, "character", "thumb.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	catalog := `{"character_skin":{"42":{"url":"character/thumb.png"}}}`
+	if err := os.WriteFile(filepath.Join(dir, "appearance_asset.json"), []byte(catalog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "catalog-meta.json"), []byte(`{"assets_host":"https://x.invalid"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(data, cache); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := Thumbnail(assetcache.KindCharacter, 42, 48)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) == 0 {
+		t.Fatal("debe devolver un PNG de vista previa")
+	}
+	decoded, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Bounds().Dx() != 48 || decoded.Bounds().Dy() != 24 {
+		t.Fatalf("thumb = %dx%d, quiero 48x24", decoded.Bounds().Dx(), decoded.Bounds().Dy())
+	}
+	empty, err := Thumbnail(assetcache.KindCharacter, 999, 48)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("ID inexistente: %d bytes, err=%v", len(empty), err)
 	}
 }

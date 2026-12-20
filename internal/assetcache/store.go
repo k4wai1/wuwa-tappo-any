@@ -86,6 +86,46 @@ type Store struct {
 
 // New crea un Store, carga si existe la caché previa y aplica límites por defecto.
 func New(cfg Config) (*Store, error) {
+	return newStore(cfg)
+}
+
+// Open devuelve el Store compartido (por Root+BaseDir+límites) ya existente o
+// crea uno nuevo: varias vistas o hilos no reabren ni reindexan el BYO-EXE.
+func Open(cfg Config) (*Store, error) {
+	key := storeKey(cfg)
+	storeMu.Lock()
+	defer storeMu.Unlock()
+	if s, ok := openStores[key]; ok {
+		return s, nil
+	}
+	s, err := newStore(cfg)
+	if err != nil {
+		return nil, err
+	}
+	openStores[key] = s
+	return s, nil
+}
+
+var (
+	storeMu    sync.Mutex
+	openStores = map[string]*Store{}
+)
+
+// storeKey identifica un Store compartido por sus parámetros efectivos.
+func storeKey(cfg Config) string {
+	root := strings.TrimSpace(cfg.Root)
+	if root == "" {
+		if def, err := DefaultRoot(); err == nil {
+			root = def
+		}
+	}
+	return filepath.Clean(root) + "|" + filepath.Clean(cfg.BaseDir) +
+		"|" + strconv.FormatInt(cfg.MaxAssetBytes, 10) +
+		"|" + strconv.FormatInt(cfg.MaxCatalogBytes, 10) +
+		"|" + strconv.FormatInt(cfg.MaxCacheBytes, 10)
+}
+
+func newStore(cfg Config) (*Store, error) {
 	if strings.TrimSpace(cfg.Root) == "" {
 		root, err := DefaultRoot()
 		if err != nil {

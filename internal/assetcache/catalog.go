@@ -307,11 +307,20 @@ func (s *Store) LocalCharacter() (id string, asset Asset, rawURL string, ok bool
 // Lookup busca una entrada por tipo y ID (clave string del mapa).
 func (s *Store) Lookup(kind, id string) (Entry, bool) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.catalog == nil {
+		// El catálogo pudo llegar después de crear el Store (p. ej. descargado
+		// por otra instancia compartida): se intenta cargar una vez.
+		if meta, cat, ok := loadDiskCatalog(s.cfg.Root); ok {
+			s.meta = meta
+			s.catalog = cat
+		}
+	}
+	cat := s.catalog
+	s.mu.Unlock()
+	if cat == nil {
 		return Entry{}, false
 	}
-	m := s.catalog.mapFor(kind)
+	m := cat.mapFor(kind)
 	if m == nil {
 		return Entry{}, false
 	}

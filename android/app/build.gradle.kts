@@ -12,13 +12,29 @@ android {
         applicationId = "com.k4wai1.wuwatappo"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
+        versionCode = 2
         versionName = "1.0.6"
     }
 
+    // Firma única y compartida (commiteada en android/keystore/): CI y builds
+    // locales generan el mismo certificado, así los APK son actualizables
+    // entre sí sin desinstalar. Es una clave de desarrollo, no de producción.
+    signingConfigs {
+        create("shared") {
+            storeFile = rootProject.file("keystore/wuwa-debug.keystore")
+            storePassword = "android"
+            keyAlias = "wuwa-debug"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("shared")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("shared")
         }
     }
 

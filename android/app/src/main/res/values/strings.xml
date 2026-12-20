@@ -28,6 +28,11 @@
     <string name="collection_error">Could not load: %1$s</string>
     <string name="collection_universal">Universal</string>
     <string name="collection_favorite">★</string>
+    <string name="preview_character">Preview</string>
+    <string name="rarity_common">Common</string>
+    <string name="rarity_uncommon">Uncommon</string>
+    <string name="rarity_rare">Rare</string>
+    <string name="rarity_epic">Epic</string>
     <string name="state_equipped">Equipped</string>
     <string name="state_available">Available</string>
     <string name="state_locked">Locked</string>

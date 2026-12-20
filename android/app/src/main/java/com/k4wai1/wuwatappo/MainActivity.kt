@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -16,6 +18,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -65,9 +68,7 @@ class MainActivity : Activity() {
     private var suppressLanguage = false
     private var resumed = false
     private var overlayRunning = false
-    private var assetsReady = false
     private var signedIn = false
-    private var nickname = ""
 
     private data class ChestUi(
         val place: String,
@@ -85,6 +86,17 @@ class MainActivity : Activity() {
         override fun run() {
             renderChests()
             if (resumed && chestRows.isNotEmpty()) {
+                handler.postDelayed(this, 1000L)
+            }
+        }
+    }
+
+    // homeTick mantiene el contador de Inicio al día mientras la app está en
+    // primer plano (la pet y el menú no recargan la pantalla entera).
+    private val homeTick = object : Runnable {
+        override fun run() {
+            if (resumed && ready) {
+                refreshHomeCounters()
                 handler.postDelayed(this, 1000L)
             }
         }
@@ -204,11 +216,14 @@ class MainActivity : Activity() {
             handler.removeCallbacks(chestTick)
             handler.post(chestTick)
         }
+        handler.removeCallbacks(homeTick)
+        handler.post(homeTick)
     }
 
     override fun onPause() {
         resumed = false
         handler.removeCallbacks(chestTick)
+        handler.removeCallbacks(homeTick)
         super.onPause()
     }
 
@@ -318,6 +333,19 @@ class MainActivity : Activity() {
     // sync, cooldown, rutas ni detalles internos (eso vive en cmd/cli).
     private fun refreshHome() {
         if (!ready) return
+        val assets = assetsPresent()
+        homeAssetsState.text = if (assets) {
+            getString(R.string.home_assets_ready)
+        } else {
+            getString(R.string.home_assets_missing)
+        }
+        refreshHomeCounters()
+    }
+
+    // refreshHomeCounters actualiza contador, saludo y botón de overlay sin
+    // tocar el resto de la vista (se llama cada segundo mientras está visible).
+    private fun refreshHomeCounters(after: (() -> Unit)? = null) {
+        if (!ready) return
         io.execute {
             val st = try {
                 Mobile.syncStatus()
@@ -328,33 +356,27 @@ class MainActivity : Activity() {
             val nick = st?.getNickname().orEmpty()
             val total = st?.getTotalClickCount() ?: 0L
             val live = st?.getLive() == true
-            val assets = assetsPresent()
+            val canRun = signed && assetsPresent()
             runOnUiThread {
                 signedIn = signed
-                nickname = nick
                 overlayRunning = live
-                assetsReady = assets
                 homeGreeting.text = if (nick.isNotEmpty()) {
                     getString(R.string.home_greeting, nick)
                 } else {
                     getString(R.string.home_greeting_anon)
                 }
                 homeCounter.text = total.toString()
-                homeAssetsState.text = if (assets) {
-                    getString(R.string.home_assets_ready)
-                } else {
-                    getString(R.string.home_assets_missing)
-                }
                 homeOverlay.text = if (live) {
                     getString(R.string.home_overlay_stop)
                 } else {
                     getString(R.string.home_overlay_start)
                 }
-                homeSetupHint.visibility = if (signed && assets) View.GONE else View.VISIBLE
-                homeSetup.visibility = if (signed && assets) View.GONE else View.VISIBLE
+                homeSetupHint.visibility = if (canRun) View.GONE else View.VISIBLE
+                homeSetup.visibility = if (canRun) View.GONE else View.VISIBLE
                 // Iniciar sesión sólo sin sesión; cerrar sesión sólo con ella.
                 loginButton.visibility = if (signed) View.GONE else View.VISIBLE
                 logoutButton.visibility = if (signed) View.VISIBLE else View.GONE
+                after?.invoke()
             }
         }
     }
@@ -446,6 +468,46 @@ class MainActivity : Activity() {
         val action: Button
     )
 
+    // previews cachea las miniaturas decodificadas por "tipo:id" para no repetir
+    // la decodificación al repintar filas.
+    private val previews = HashMap<String, Bitmap?>()
+
+    private fun loadPreview(image: ImageView, row: AppearanceRow, kind: String) {
+        val key = "$kind:${row.id}"
+        val cached = previews[key]
+        if (cached != null) {
+            image.setImageBitmap(cached)
+            return
+        }
+        image.setImageDrawable(null)
+        io.execute {
+            val bmp = try {
+                val png = Mobile.thumbnail(kind, row.id, PREVIEW_PX)
+                if (png.isEmpty()) {
+                    null
+                } else {
+                    BitmapFactory.decodeByteArray(png, 0, png.size)
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            if (bmp == null) return@execute
+            runOnUiThread {
+                previews[key] = bmp
+                image.setImageBitmap(bmp)
+            }
+        }
+    }
+
+    // rarityLabel traduce la rareza del bundle a texto legible (ES/EN).
+    private fun rarityLabel(rarity: String): String = when (rarity.lowercase()) {
+        "common" -> getString(R.string.rarity_common)
+        "uncommon" -> getString(R.string.rarity_uncommon)
+        "rare" -> getString(R.string.rarity_rare)
+        "epic" -> getString(R.string.rarity_epic)
+        else -> ""
+    }
+
     // displayName resuelve el nombre legible: nombre del bundle/catálogo y, si
     // de verdad falta, un alias limpio (nunca un nombre de archivo o un UUID).
     private fun displayName(row: AppearanceRow, isCharacter: Boolean): String {
@@ -485,8 +547,10 @@ class MainActivity : Activity() {
         val inflater = LayoutInflater.from(this)
         for (row in rows) {
             val item = inflater.inflate(R.layout.item_equip, container, false)
+            val preview = item.findViewById<ImageView>(R.id.itemPreview)
             val label = item.findViewById<TextView>(R.id.itemLabel)
             val action = item.findViewById<Button>(R.id.itemAction)
+            loadPreview(preview, row, if (isCharacter) "character_skin" else "accessory")
             applyRowState(label, action, row, isCharacter)
             rowsByID[row.id] = AppearanceRowUi(label, action)
             applyFontToView(item)
@@ -507,6 +571,8 @@ class MainActivity : Activity() {
         }
         label.text = buildString {
             append(displayName(row, isCharacter))
+            val rarity = rarityLabel(row.rarity)
+            if (rarity.isNotEmpty()) append(" · ").append(rarity)
             if (row.universal) append(" · ").append(getString(R.string.collection_universal))
             append(" · ").append(state)
             if (row.favorite) append(" ").append(getString(R.string.collection_favorite))
@@ -858,6 +924,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_PICK_EXE = 41
+        private const val PREVIEW_PX = 96
         private const val SETTINGS_NAME = "settings"
         private const val KEY_TOUCH_MODE = "touch_mode"
         private const val KEY_REFRESH_SEQ = "refresh_seq"

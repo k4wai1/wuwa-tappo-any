@@ -425,6 +425,144 @@ func Logout() error {
 	return nil
 }
 
+// Thumbnail devuelve un PNG pequeño (lado mayor thumb px) del personaje o
+// accesorio indicado para la vista previa de la colección. Usa sólo la caché
+// local o el BYO-EXE: nunca descarga. Devuelve vacío si no hay imagen.
+func Thumbnail(kind string, assetID int64, thumb int32) ([]byte, error) {
+	if kind != assetcache.KindCharacter && kind != assetcache.KindAccessory {
+		return nil, errors.New("mobile: tipo de thumbnail no soportado")
+	}
+	if thumb <= 0 {
+		thumb = 96
+	}
+	if thumb > 512 {
+		thumb = 512
+	}
+	mu.Lock()
+	inited := b.inited
+	mu.Unlock()
+	if !inited {
+		return nil, errors.New("mobile: llama a Init primero")
+	}
+	store, err := assetStore()
+	if err != nil {
+		return nil, err
+	}
+	entry, ok := store.Lookup(kind, strconv.FormatInt(assetID, 10))
+	if !ok {
+		return nil, nil
+	}
+	for _, rawURL := range assetcache.EntryURLs(entry) {
+		asset, err := store.ResolveLocal(rawURL)
+		if err != nil {
+			continue
+		}
+		img, err := decodeImageFile(asset.Path)
+		if err != nil {
+			continue
+		}
+		return pet.EncodePNG(fitThumb(img, int(thumb)))
+	}
+	return nil, nil
+}
+
+// assetStore devuelve el Store del puente sin retener mu mientras espera.
+func assetStore() (*assetcache.Store, error) {
+	mu.Lock()
+	if b.store != nil {
+		store := b.store
+		mu.Unlock()
+		return store, nil
+	}
+	base, err := b.cfg.AssetsDirPath()
+	cacheDir := b.cacheDir
+	mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	root, err := assetsCacheRoot(cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	return assetcache.Open(assetcache.Config{Root: root, BaseDir: base})
+}
+
+// fitThumb reduce la imagen para que su lado mayor sea max px (filtro de caja
+// ponderado por alfa, el mismo criterio del compuesto) sin ampliarla.
+func fitThumb(src image.Image, max int) *image.NRGBA {
+	n := toNRGBA(src)
+	w, h := n.Bounds().Dx(), n.Bounds().Dy()
+	if w <= max && h <= max {
+		return n
+	}
+	tw, th := w, h
+	if w >= h {
+		tw = max
+		th = int(math.Round(float64(h) * float64(max) / float64(w)))
+	} else {
+		th = max
+		tw = int(math.Round(float64(w) * float64(max) / float64(h)))
+	}
+	if tw < 1 {
+		tw = 1
+	}
+	if th < 1 {
+		th = 1
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, tw, th))
+	sx := w / tw
+	sy := h / th
+	if sx < 1 {
+		sx = 1
+	}
+	if sy < 1 {
+		sy = 1
+	}
+	for y := 0; y < th; y++ {
+		for x := 0; x < tw; x++ {
+			var rSum, gSum, bSum, aSum, n2 int
+			for by := 0; by < sy; by++ {
+				yy := y*sy + by
+				if yy >= h {
+					break
+				}
+				for bx := 0; bx < sx; bx++ {
+					xx := x*sx + bx
+					if xx >= w {
+						break
+					}
+					i := yy*n.Stride + xx*4
+					a := int(n.Pix[i+3])
+					rSum += int(n.Pix[i]) * a
+					gSum += int(n.Pix[i+1]) * a
+					bSum += int(n.Pix[i+2]) * a
+					aSum += a
+					n2++
+				}
+			}
+			if n2 == 0 || aSum == 0 {
+				continue
+			}
+			di := y*dst.Stride + x*4
+			dst.Pix[di] = uint8((rSum + aSum/2) / aSum)
+			dst.Pix[di+1] = uint8((gSum + aSum/2) / aSum)
+			dst.Pix[di+2] = uint8((bSum + aSum/2) / aSum)
+			dst.Pix[di+3] = uint8((aSum + n2/2) / n2)
+		}
+	}
+	return dst
+}
+
+func decodeImageFile(path string) (image.Image, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	img, _, err := image.Decode(f)
+	return img, err
+}
+
 func ExtractExe(exePath string, skipFonts bool) (*ExtractResult, error) {
 	mu.Lock()
 	if !b.inited {
@@ -478,6 +616,7 @@ func SyncActiveAssets() (*AssetResult, error) {
 		return nil, errors.New("mobile: llama a Init primero")
 	}
 	cfg := b.cfg
+	cacheDir := b.cacheDir
 	mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -493,7 +632,11 @@ func SyncActiveAssets() (*AssetResult, error) {
 	if err := os.MkdirAll(base, 0o755); err != nil {
 		return nil, err
 	}
-	store, err := assetcache.New(assetcache.Config{BaseDir: base})
+	root, err := assetsCacheRoot(cacheDir)
+	if err != nil {
+		return nil, err
+	}
+	store, err := assetcache.Open(assetcache.Config{Root: root, BaseDir: base})
 	if err != nil {
 		return nil, err
 	}
@@ -846,7 +989,7 @@ func (b *bridge) assetsStoreLocked() (*assetcache.Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	store, err := assetcache.New(assetcache.Config{Root: root, BaseDir: base})
+	store, err := assetcache.Open(assetcache.Config{Root: root, BaseDir: base})
 	if err != nil {
 		return nil, err
 	}

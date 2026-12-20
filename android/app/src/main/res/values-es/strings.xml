@@ -26,6 +26,11 @@
     <string name="collection_error">No se pudo cargar: %1$s</string>
     <string name="collection_universal">Universal</string>
     <string name="collection_favorite">★</string>
+    <string name="preview_character">Vista previa</string>
+    <string name="rarity_common">Común</string>
+    <string name="rarity_uncommon">Poco común</string>
+    <string name="rarity_rare">Rara</string>
+    <string name="rarity_epic">Épica</string>
     <string name="state_equipped">Equipado</string>
     <string name="state_available">Disponible</string>
     <string name="state_locked">Bloqueado</string>

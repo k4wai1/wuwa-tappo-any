@@ -86,6 +86,7 @@ class OverlayService : Service() {
     private var accessPoller: Runnable? = null
     private var chestHintRunnable: Runnable? = null
     private var chestHintReady = false
+    private var appFont: Typeface? = null
     private var minimized = false
     @Volatile
     private var destroyed = false
@@ -544,7 +545,7 @@ class OverlayService : Service() {
         val dispH = (nativeH * sf).roundToInt().coerceAtLeast(1)
         val offX = (frame.getOffsetX() * sf).toFloat()
         val offY = (frame.getOffsetY() * sf).toFloat()
-        val font = Fonts.find(filesDir, cacheDir)
+        val font = appFont ?: Fonts.find(filesDir, cacheDir).also { appFont = it }
         view.setFrame(
             bmp,
             dispW,
