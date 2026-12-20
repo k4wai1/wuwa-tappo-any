@@ -522,17 +522,18 @@ func TestDiskCatalogParsedOncePerRoot(t *testing.T) {
 	if _, ok := first.Lookup(KindCharacter, "1"); !ok {
 		t.Fatal("el primer Store debe cargar el catálogo")
 	}
+	// Se guarda la clave original (tamaño/mtime) ANTES de corromper el archivo.
+	orig, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Mismo tamaño/mtime pero contenido inválido: si el segundo Store
 	// re-parseara el archivo, el catálogo fallaría y quedaría vacío.
 	invalid := strings.Repeat("#", len(catalog))
 	if err := os.WriteFile(path, []byte(invalid), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(path, fi.ModTime(), fi.ModTime()); err != nil {
+	if err := os.Chtimes(path, orig.ModTime(), orig.ModTime()); err != nil {
 		t.Fatal(err)
 	}
 	second, err := New(Config{Root: root})
