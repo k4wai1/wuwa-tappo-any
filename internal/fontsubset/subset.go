@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 )
 
@@ -351,6 +352,11 @@ func buildSubset(src *sfnt, runes []rune) (ttf []byte, kept int, missing []rune,
 	newGlyf := make([]byte, 0, 4096)
 	newLoca := make([]uint32, glyphs+1)
 	newMetrics := make([][2]uint16, glyphs)
+	var (
+		glyphYMin, glyphYMax = math.MaxInt32, math.MinInt32
+		advMax, minLSB       = 0, math.MaxInt32
+		minRSB, maxExtent    = math.MaxInt32, math.MinInt32
+	)
 	for i, oldGID := range order {
 		adv, lsb := glyphMetric(hmtx, numHMetrics, oldGID)
 		newMetrics[i] = [2]uint16{adv, lsb}
@@ -361,6 +367,18 @@ func buildSubset(src *sfnt, runes []rune) (ttf []byte, kept int, missing []rune,
 		var g []byte
 		if len(ep) > 0 {
 			g = encodeSimpleGlyph(uint16s(ep), xs, ys, on, false, nil, nil)
+			yMin, yMax, xMin, xMax := int(ys[0]), int(ys[0]), int(xs[0]), int(xs[0])
+			for k := range xs {
+				yMin, yMax = min(yMin, int(ys[k])), max(yMax, int(ys[k]))
+				xMin, xMax = min(xMin, int(xs[k])), max(xMax, int(xs[k]))
+			}
+			glyphYMin, glyphYMax = min(glyphYMin, yMin), max(glyphYMax, yMax)
+			if int(adv) > advMax {
+				advMax = int(adv)
+			}
+			minLSB = min(minLSB, xMin)
+			minRSB = min(minRSB, int(adv)-xMax)
+			maxExtent = max(maxExtent, xMax)
 		}
 		newGlyf = append(newGlyf, g...)
 		for len(newGlyf)%4 != 0 {
@@ -368,14 +386,28 @@ func buildSubset(src *sfnt, runes []rune) (ttf []byte, kept int, missing []rune,
 		}
 		newLoca[i+1] = uint32(len(newGlyf))
 	}
+	if glyphYMax == math.MinInt32 {
+		glyphYMin, glyphYMax = 0, 0
+	}
 
 	maxp := append([]byte(nil), src.tables["maxp"]...)
 	binary.BigEndian.PutUint16(maxp[4:6], uint16(glyphs))
 	headNew := append([]byte(nil), head...)
 	binary.BigEndian.PutUint16(headNew[50:52], 1) // loca larga
+	putI16(headNew, 36, 0)                        // xMin
+	putI16(headNew, 38, glyphYMin)                // yMin
+	putI16(headNew, 40, int(max(0, 0)))           // xMax se afina abajo si hay glifos
+	putI16(headNew, 42, glyphYMax)                // yMax
 
 	hhea := append([]byte(nil), src.tables["hhea"]...)
 	binary.BigEndian.PutUint16(hhea[34:36], uint16(glyphs))
+	if minLSB == math.MaxInt32 {
+		advMax, minLSB, minRSB, maxExtent = 0, 0, 0, 0
+	}
+	binary.BigEndian.PutUint16(hhea[10:12], uint16(advMax)) // advanceWidthMax
+	putI16(hhea, 12, minLSB)                                // minLeftSideBearing
+	putI16(hhea, 14, minRSB)                                // minRightSideBearing
+	putI16(hhea, 16, maxExtent)                             // xMaxExtent
 
 	hmtxNew := make([]byte, 0, glyphs*4)
 	for _, m := range newMetrics {
@@ -405,7 +437,34 @@ func buildSubset(src *sfnt, runes []rune) (ttf []byte, kept int, missing []rune,
 		tables["name"] = name
 	}
 	if os2, ok := src.tables["OS/2"]; ok {
-		tables["OS/2"] = os2
+		os2New := append([]byte(nil), os2...)
+		if len(os2New) >= 78 {
+			upem := int(be16(head[18:20]))
+			if upem <= 0 {
+				upem = 1000
+			}
+			// Métricas verticales acordes al subconjunto: sin esto se heredan las
+			// del glifo CJK completo y el texto queda ópticamente bajo (más aire
+			// arriba que abajo) o recorta descendentes.
+			ascender := glyphYMax
+			if ascender < upem*88/100 {
+				ascender = upem * 88 / 100
+			}
+			descender := glyphYMin
+			if descender > -upem*12/100 {
+				descender = -upem * 12 / 100
+			}
+			span := ascender - descender
+			typoAsc := ascender * upem / span
+			typoDesc := descender * upem / span
+			putI16(os2New, 68, typoAsc)
+			putI16(os2New, 70, typoDesc)
+			putI16(os2New, 72, 0)
+			binary.BigEndian.PutUint16(os2New[74:76], uint16(typoAsc))
+			binary.BigEndian.PutUint16(os2New[76:78], uint16(-typoDesc))
+			os2New[62] |= 1 << 7 // USE_TYPO_METRICS
+		}
+		tables["OS/2"] = os2New
 	}
 	if post, ok := src.tables["post"]; ok && len(post) >= 32 {
 		p := append([]byte(nil), post[:32]...)
@@ -428,6 +487,11 @@ func uint16s(v []int) []uint16 {
 		out[i] = uint16(n)
 	}
 	return out
+}
+
+// putI16 escribe un entero con signo como big-endian en b[off:off+2].
+func putI16(b []byte, off, v int) {
+	binary.BigEndian.PutUint16(b[off:off+2], uint16(int16(v)))
 }
 
 func glyphMetric(hmtx []byte, numHMetrics, gid int) (adv, lsb uint16) {
