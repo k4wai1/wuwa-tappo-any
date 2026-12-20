@@ -1053,7 +1053,7 @@ class OverlayService : Service() {
     private fun showChestPopup(reward: RewardRow) {
         hideChestPopup()
         val level = try {
-            Mobile.chestLevel(reward.rarityType)
+            Mobile.chestLevel(reward.rarityType).toInt()
         } catch (_: Throwable) {
             1
         }
