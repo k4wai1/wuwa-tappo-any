@@ -261,3 +261,27 @@ func TestCacheConcurrentAccess(t *testing.T) {
 		t.Fatalf("límites violados: Len=%d Bytes=%d", c.Len(), c.Bytes())
 	}
 }
+
+// TestStepSameElapsedAt30And60FPS valida la transición real: dos pasos de 16 ms
+// deben dejar la física casi en el mismo estado que uno de 33 ms, porque Step
+// integra el tiempo transcurrido y no el número de ticks.
+func TestStepSameElapsedAt30And60FPS(t *testing.T) {
+	mk := func() *Pet {
+		p := New(Config{ScaleFactor: 1, Frames: 4})
+		p.TriggerTap(1)
+		return p
+	}
+	at30 := mk()
+	at60 := mk()
+	_ = at30.Step(33 * time.Millisecond)
+	_ = at60.Step(16 * time.Millisecond)
+	_ = at60.Step(17 * time.Millisecond)
+	a30 := at30.State()
+	a60 := at60.State()
+	if math.Abs(a30.OffsetX-a60.OffsetX) > 1e-9 ||
+		math.Abs(a30.OffsetY-a60.OffsetY) > 1e-9 ||
+		math.Abs(a30.ScaleX-a60.ScaleX) > 1e-9 ||
+		a30.BodyAction != a60.BodyAction || a30.HeadAction != a60.HeadAction {
+		t.Fatalf("30 FPS %+v != 60 FPS %+v", a30, a60)
+	}
+}
