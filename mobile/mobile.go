@@ -564,26 +564,116 @@ func decodeImageFile(path string) (image.Image, error) {
 	return img, err
 }
 
-// ChestPopupPNG compone el popup de cofre del nivel indicado (1..4) a size px:
-// usa el PNG base del BYO-EXE si está y, si no, una versión simplificada con la
-// paleta original. Devuelve vacío si aún no hay Init.
+// ChestPopupPng compone el popup de cofre del nivel indicado (1..4) a size px
+// sin premio: base del BYO-EXE o versión simplificada con la paleta original.
 func ChestPopupPng(level int32, size int32) ([]byte, error) {
+	return ChestRewardPopupPng(level, 0, "", size)
+}
+
+// ChestRewardPopupPng compone el popup de recompensa como la app original:
+// base del nivel + capa de premio con máscara + icono del tipo + efecto
+// (estrellas/cintas/rayos) cuando esos PNG están en el BYO-EXE. prize es el
+// asset_id del premio (0 = sin imagen) y assetType decide el icono.
+func ChestRewardPopupPng(level int32, prize int64, assetType string, size int32) ([]byte, error) {
 	mu.Lock()
 	inited := b.inited
 	mu.Unlock()
 	if !inited {
 		return nil, nil
 	}
-	var base image.Image
-	if store, err := assetStore(); err == nil {
-		name := chestBaseName(int(level))
-		if path, ok := store.FindBaseAsset("assets/" + name + ".png"); ok {
-			if img, err := decodeImageFile(path); err == nil {
-				base = img
+	lvl := int(level)
+	if lvl < 1 || lvl > 4 {
+		lvl = 1
+	}
+	store, err := assetStore()
+	if err != nil {
+		return nil, err
+	}
+	load := func(name string) image.Image {
+		if p, ok := store.FindBaseAsset("assets/" + name + ".png"); ok {
+			if img, err := decodeImageFile(p); err == nil {
+				return img
+			}
+		}
+		return nil
+	}
+	var base, mask, mask2, stars, ribbons, ray image.Image
+	for _, n := range chestBaseNames(lvl) {
+		if base = load(n); base != nil {
+			break
+		}
+	}
+	mask = load("chest-base-mask")
+	mask2 = load("chest-base-mask2")
+	if lvl >= 2 {
+		stars = load(chestColorName(lvl) + "-star")
+		ribbons = load("ribbons-" + chestColorName(lvl))
+	}
+	if lvl >= 3 {
+		ray = load(chestColorName(lvl) + "-ray")
+	}
+	var prizeImg image.Image
+	if prize > 0 {
+		if kind := chestPrizeKind(assetType); kind != "" {
+			if png, err := Thumbnail(kind, prize, size); err == nil && len(png) > 0 {
+				prizeImg, _ = decodeImageBytes(png)
 			}
 		}
 	}
-	return pet.EncodePNG(ComposeChestPopup(int(level), int(size), base))
+	popup := ComposeChestReward(ComposeChestSpec{
+		Size:      int(size),
+		Level:     lvl,
+		Base:      base,
+		Mask:      mask,
+		Mask2:     mask2,
+		Prize:     prizeImg,
+		Stars:     stars,
+		Ribbons:   ribbons,
+		Ray:       ray,
+		AssetType: assetType,
+	})
+	return pet.EncodePNG(popup)
+}
+
+// chestBaseNames da los nombres lógicos de la base según el nivel, con los
+// respaldos disponibles (green falta en el .exe truncado; green2 es su par).
+func chestBaseNames(level int) []string {
+	switch level {
+	case 2:
+		return []string{"chest-base-blue"}
+	case 3:
+		return []string{"chest-base-purple"}
+	case 4:
+		return []string{"chest-base-gold"}
+	default:
+		return []string{"chest-base-green", "chest-base-green2"}
+	}
+}
+
+func chestColorName(level int) string {
+	switch level {
+	case 2:
+		return "blue"
+	case 3:
+		return "purple"
+	case 4:
+		return "gold"
+	default:
+		return "green"
+	}
+}
+
+// chestPrizeKind mapea el tipo de premio al tipo de catálogo del thumbnail.
+func chestPrizeKind(assetType string) string {
+	switch assetType {
+	case "character_skin", "character_skin_atlas":
+		return assetcache.KindCharacter
+	case "accessory", "accessory_atlas":
+		return assetcache.KindAccessory
+	case "emote", "emote_atlas":
+		return assetcache.KindEmote
+	}
+	return ""
 }
 
 // FitThumbnail reduce un PNG al lado mayor max px (para vistas previas).

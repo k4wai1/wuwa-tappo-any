@@ -6,10 +6,12 @@ import (
 	"math"
 )
 
-// Popup de cofre de la app original (docs/assets-audit.md §9.7.2–9.7.3):
-// rareza → nivel 1..4 → PNG base del bundle, 260×260 escalado a 0.9 junto a
-// la pet. Los PNG de Kuro no van en el repo: se leen del BYO-EXE y, si no
-// están, se dibuja una versión simplificada con la paleta original.
+// Sub-overlay de cofre de la app original (docs/assets-audit.md §9.7.2–9.7.3
+// y docs/skins-accessories-rarity-1.0.6.md §5.3): popup 260×260 escalado a
+// 0.9 junto a la pet, con efecto (estrellas/cintas/rayos), base del nivel,
+// premio recortado por máscara e icono del tipo. Los PNG de Kuro no van en el
+// repo: se leen del BYO-EXE y, si faltan, se usa un fallback con la paleta
+// original.
 
 // ChestLevel mapea rarity_type (common/uncommon/rare/epic) a nivel 1..4.
 // Desconocido → 1, como chestDropLevel en el bundle.
@@ -41,23 +43,8 @@ func normalizeRarity(r string) string {
 	return string(out)
 }
 
-// chestBaseName es el nombre lógico del PNG base para cada nivel. green2 es
-// el respaldo del nivel 1 porque chest-base-green falta en el .exe truncado.
-func chestBaseName(level int) string {
-	switch level {
-	case 2:
-		return "chest-base-blue"
-	case 3:
-		return "chest-base-purple"
-	case 4:
-		return "chest-base-gold"
-	default:
-		return "chest-base-green"
-	}
-}
-
-// chestPalette es el color representativo de cada nivel (verde/azul/morado/
-// dorado), usado en el popup simplificado sin assets.
+// chestPalette es el color representativo de cada nivel
+// (verde/azul/morado/dorado), usado en el fallback sin assets.
 func chestPalette(level int) color.NRGBA {
 	switch level {
 	case 2:
@@ -74,24 +61,145 @@ func chestPalette(level int) color.NRGBA {
 // ChestPopupSize es el tamaño lógico del popup en el DOM (260×260).
 const ChestPopupSize = 260
 
-// ComposeChestPopup dibuja el popup de cofre de nivel dado en un lienzo
-// cuadrado de size px. base es la imagen del cofre del bundle (puede ser nil).
-func ComposeChestPopup(level, size int, base image.Image) *image.NRGBA {
+// ComposeChestSpec reúne las piezas ya cargadas del popup de recompensa.
+type ComposeChestSpec struct {
+	Size      int
+	Level     int
+	Base      image.Image
+	Mask      image.Image
+	Mask2     image.Image
+	Prize     image.Image
+	Stars     image.Image
+	Ribbons   image.Image
+	Ray       image.Image
+	AssetType string
+}
+
+// ComposeChestReward dibuja el popup completo sobre un lienzo cuadrado.
+// Geometría (fracciones del popup de 260 px del CSS original):
+//
+//	drop-group 14.2857 %/71.4286 %; base y premio 18.4417 %/62.77 %;
+//	estrellas 4.1667 %/17.5 %/91.7575 %/68.3333 %; rayos -5 %/110 %.
+func ComposeChestReward(spec ComposeChestSpec) *image.NRGBA {
+	size := spec.Size
 	if size <= 0 {
 		size = ChestPopupSize
 	}
+	level := spec.Level
 	if level < 1 || level > 4 {
 		level = 1
 	}
 	dst := image.NewNRGBA(image.Rect(0, 0, size, size))
-	if base != nil {
-		// .drop-group: 71.4286 % centrado con el margen de 1/7.
-		group := int(math.Round(float64(size) * 5.0 / 7.0))
-		margin := (size - group) / 2
-		drawScaled(dst, base, margin, margin, group, group)
+	if spec.Base == nil {
+		drawChestFallback(dst, level)
 		return dst
 	}
-	// Sin assets: cuadrado redondeado con el color del nivel y un brillo.
+	at := func(pct float64) int { return int(math.Round(float64(size) * pct / 100)) }
+	box := func(pct float64) int { return at(pct) }
+
+	// Rayos por debajo de la base (z-index del DOM), girando no hace falta en
+	// una imagen estática.
+	if spec.Ray != nil {
+		x := -at(5)
+		drawScaled(dst, spec.Ray, x, x, at(110), at(110))
+	}
+	// Estrellas detrás de la base.
+	if spec.Stars != nil {
+		drawScaled(dst, spec.Stars, at(4.1667), at(17.5), box(91.7575), box(68.3333))
+	}
+	// Base del nivel.
+	bx, by, bw, bh := at(18.4417), at(19.7917), box(62.77), box(62.77)
+	drawScaled(dst, spec.Base, bx, by, bw, bh)
+	// Cintas sobre la base.
+	if spec.Ribbons != nil {
+		drawScaled(dst, spec.Ribbons, bx, at(23.3333), box(107.8308), box(56.425))
+	}
+	// Premio recortado por la máscara de la base.
+	if spec.Prize != nil && spec.Mask != nil {
+		drawMasked(dst, spec.Prize, spec.Mask, bx, by, bw, bh)
+	}
+	// Icono del tipo con la segunda máscara.
+	if spec.Mask2 != nil && spec.AssetType != "" {
+		drawMasked(dst, iconForType(spec.AssetType), spec.Mask2, bx, by, bw, bh)
+	}
+	return dst
+}
+
+// iconForType devuelve un cuadrado con el color de icono de la app original
+// (#fef6dd) como marca del tipo de premio.
+func iconForType(assetType string) image.Image {
+	img := image.NewNRGBA(image.Rect(0, 0, 28, 28))
+	c := color.NRGBA{R: 0xfe, G: 0xf6, B: 0xdd, A: 255}
+	for y := 4; y < 24; y++ {
+		for x := 4; x < 24; x++ {
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	switch assetType {
+	case "character_skin", "character_skin_atlas":
+		for y := 8; y < 20; y++ {
+			img.SetNRGBA(y, y, color.NRGBA{A: 255})
+		}
+	case "accessory", "accessory_atlas":
+		for y := 8; y < 20; y++ {
+			for x := 8; x < 20; x++ {
+				if (x-14)*(x-14)+(y-14)*(y-14) <= 36 {
+					img.SetNRGBA(x, y, color.NRGBA{A: 255})
+				}
+			}
+		}
+	case "emote", "emote_atlas":
+		for x := 8; x < 20; x++ {
+			img.SetNRGBA(x, 12, color.NRGBA{A: 255})
+			img.SetNRGBA(x, 16, color.NRGBA{A: 255})
+		}
+	}
+	return img
+}
+
+// drawMasked pinta src escalado al rectángulo destino sólo donde la máscara es
+// opaca (equivalente a mask-image del CSS original).
+func drawMasked(dst *image.NRGBA, src, mask image.Image, x0, y0, w, h int) {
+	m := toNRGBA(mask)
+	mb := m.Bounds()
+	if mb.Dx() <= 0 || mb.Dy() <= 0 {
+		return
+	}
+	s := toNRGBA(src)
+	sb := s.Bounds()
+	W, H := dst.Bounds().Dx(), dst.Bounds().Dy()
+	for y := 0; y < h; y++ {
+		dy := y0 + y
+		if dy < 0 || dy >= H {
+			continue
+		}
+		my := mb.Min.Y + y*mb.Dy()/h
+		sy := sb.Min.Y + y*sb.Dy()/h
+		for x := 0; x < w; x++ {
+			dx := x0 + x
+			if dx < 0 || dx >= W {
+				continue
+			}
+			mx := mb.Min.X + x*mb.Dx()/w
+			ma := m.Pix[my*m.Stride+mx*4+3]
+			if ma == 0 {
+				continue
+			}
+			si := sy*s.Stride + (sb.Min.X+x*sb.Dx()/w)*4
+			sa := int(s.Pix[si+3]) * int(ma) / 255
+			if sa == 0 {
+				continue
+			}
+			di := dy*dst.Stride + dx*4
+			blendPixel(dst.Pix[di:di+4], s.Pix[si], s.Pix[si+1], s.Pix[si+2], uint8(sa))
+		}
+	}
+}
+
+// drawChestFallback dibuja un cofre estilizado con la paleta cuando no hay
+// assets del bundle: cuerpo redondeado, tapa y brillo del nivel.
+func drawChestFallback(dst *image.NRGBA, level int) {
+	size := dst.Bounds().Dx()
 	fill := chestPalette(level)
 	pad := size / 8
 	r := size / 6
@@ -110,7 +218,30 @@ func ComposeChestPopup(level, size int, base image.Image) *image.NRGBA {
 			dst.Pix[di+3] = 255
 		}
 	}
-	return dst
+	// Tapa del cofre: banda oscura en la mitad superior.
+	top := pad + (size-2*pad)/3
+	for y := pad; y < top; y++ {
+		for x := pad; x < size-pad; x++ {
+			if !insideRounded(x-pad, y-pad, size-2*pad, size-2*pad, r) {
+				continue
+			}
+			di := y*dst.Stride + x*4
+			dst.Pix[di] = uint8(int(dst.Pix[di]) * 3 / 4)
+			dst.Pix[di+1] = uint8(int(dst.Pix[di+1]) * 3 / 4)
+			dst.Pix[di+2] = uint8(int(dst.Pix[di+2]) * 3 / 4)
+		}
+	}
+	// Cerradura dorada.
+	cx, cy := size/2, top+(size-2*pad)/4
+	for y := cy - size/20; y < cy+size/20; y++ {
+		for x := cx - size/24; x < cx+size/24; x++ {
+			if x < 0 || y < 0 || x >= size || y >= size {
+				continue
+			}
+			di := y*dst.Stride + x*4
+			dst.Pix[di], dst.Pix[di+1], dst.Pix[di+2], dst.Pix[di+3] = 255, 220, 120, 255
+		}
+	}
 }
 
 func insideRounded(x, y, w, h, r int) bool {

@@ -394,29 +394,51 @@ func TestChestLevelNormalizesRarity(t *testing.T) {
 	}
 }
 
-func TestComposeChestPopupUsesBaseWhenPresent(t *testing.T) {
+func TestComposeChestRewardUsesBaseMaskAndPrize(t *testing.T) {
 	base := image.NewNRGBA(image.Rect(0, 0, 40, 40))
 	for i := range base.Pix {
 		base.Pix[i] = 255
 	}
-	with := ComposeChestPopup(4, 100, base)
-	without := ComposeChestPopup(4, 100, nil)
+	mask := image.NewNRGBA(image.Rect(0, 0, 40, 40))
+	for y := 0; y < 40; y++ {
+		for x := 0; x < 40; x++ {
+			// Máscara circular: solo el centro deja pasar el premio.
+			if (x-20)*(x-20)+(y-20)*(y-20) <= 100 {
+				mask.SetNRGBA(x, y, color.NRGBA{A: 255})
+			}
+		}
+	}
+	prize := image.NewNRGBA(image.Rect(0, 0, 40, 40))
+	for y := 0; y < 40; y++ {
+		for x := 0; x < 40; x++ {
+			prize.SetNRGBA(x, y, color.NRGBA{R: 255, A: 255})
+		}
+	}
+	with := ComposeChestReward(ComposeChestSpec{
+		Size: 100, Level: 4, Base: base, Mask: mask, Prize: prize,
+	})
+	without := ComposeChestReward(ComposeChestSpec{Size: 100, Level: 4})
 	if with.Bounds().Dx() != 100 || without.Bounds().Dx() != 100 {
 		t.Fatalf("tamaño = %v / %v", with.Bounds(), without.Bounds())
 	}
-	// Con base, el grupo se dibuja en el centro (5/7 del lienzo).
-	if c := with.NRGBAAt(50, 50); c.A != 255 {
-		t.Fatalf("centro con base debe ser opaco: %+v", c)
+	// El premio (rojo) se ve en el centro recortado por la máscara.
+	if c := with.NRGBAAt(50, 50); c.R != 255 {
+		t.Fatalf("centro debe mostrar el premio: %+v", c)
 	}
 	// Sin base, el centro lleva el color dorado del nivel 4.
 	if c := without.NRGBAAt(50, 50); c.A != 255 || c.R < 200 || c.B > 120 {
 		t.Fatalf("centro sin base debe ser dorado: %+v", c)
 	}
-	// La esquina queda transparente en ambos.
+	// La esquina queda transparente.
 	if c := with.NRGBAAt(0, 0); c.A != 0 {
 		t.Fatalf("esquina con base debe ser transparente: %+v", c)
 	}
 	if c := without.NRGBAAt(0, 0); c.A != 0 {
 		t.Fatalf("esquina sin base debe ser transparente: %+v", c)
+	}
+	// El premio no se sale de la máscara: en una esquina del rectángulo de la
+	// base (fuera del círculo) no hay rojo del premio.
+	if c := with.NRGBAAt(20, 20); c.R == 255 && c.G == 0 {
+		t.Fatalf("el premio debe respetar la máscara: %+v", c)
 	}
 }
