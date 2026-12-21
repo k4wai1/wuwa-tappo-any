@@ -1099,26 +1099,6 @@ func BadgeVisible() bool {
 	return !b.cfg.HideBadge
 }
 
-// SetScaleFactorPreview aplica la escala sólo en memoria (sin escribir en
-// disco): la pinza la usa en cada frame y persiste una vez al soltar con
-// SetScaleFactor. Evita decenas de escrituras de config.json por gesto.
-func SetScaleFactorPreview(sf float64) error {
-	mu.Lock()
-	defer mu.Unlock()
-	if !b.inited {
-		return errors.New("mobile: llama a Init primero")
-	}
-	if math.IsNaN(sf) || math.IsInf(sf, 0) {
-		return errors.New("mobile: escala inválida")
-	}
-	sf = pet.ClampScaleFactor(sf)
-	b.cfg.ScaleFactor = sf
-	if b.pet != nil {
-		b.pet.SetScaleFactor(sf)
-	}
-	return nil
-}
-
 func SetScaleFactor(sf float64) error {
 	mu.Lock()
 	defer mu.Unlock()

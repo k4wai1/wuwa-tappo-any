@@ -92,7 +92,6 @@ class OverlayService : Service() {
 
     private var pinchStartScale = 0.5
     private var pinchLatestScale = 0.5
-    private var pinchSavedScale = 0.5
 
     private var chestView: View? = null
     private var chestPopupView: ChestDropView? = null
@@ -232,7 +231,7 @@ class OverlayService : Service() {
         hideEmoteFan()
         hideEmoteBubble()
         hideChestPopup()
-        if (pinchView != null) endPinch(false)
+        cancelPinch()
         if (minimized) {
             val bv = bubbleView
             bubbleView = null
@@ -257,7 +256,7 @@ class OverlayService : Service() {
         hideEmoteFan()
         hideEmoteBubble()
         hideChestPopup()
-        if (pinchView != null) endPinch(false)
+        cancelPinch()
         stopAccessibilityPoller()
         stopChestHint()
         removePetView()
@@ -665,15 +664,21 @@ class OverlayService : Service() {
         handler.postDelayed(tickRunnable, delay)
     }
 
+    // startPinchResize abre una vista previa puramente visual del redimensionado:
+    // durante el gesto sólo se estira la vista del pet (sin recomponer ni tocar
+    // Go) y la ventana crece alrededor de su centro, así los dedos nunca pelean
+    // contra el tamaño de la ventana. Al soltar se aplica una única vez.
     private fun startPinchResize() {
         if (pinchView != null) return
         hideMenu()
-        val start = currentScale()
-        pinchStartScale = start
-        pinchLatestScale = start
-        pinchSavedScale = start
-        var lastPreviewAt = 0L
-        val root = FrameLayout(this)
+        pinchStartScale = currentScale()
+        pinchLatestScale = pinchStartScale
+        val pet = petView
+        val petP = petParams
+        val startW = petP?.width ?: 1
+        val startH = petP?.height ?: 1
+        val startX = petP?.x ?: 0
+        val startY = petP?.y ?: 0
         val hint = TextView(this).apply {
             text = getString(R.string.pinch_hint)
             setTextColor(resources.getColor(R.color.brown_dark))
@@ -682,36 +687,35 @@ class OverlayService : Service() {
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
         Fonts.apply(hint, Fonts.find(filesDir, cacheDir))
-        val hintParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        val root = FrameLayout(this)
+        root.addView(
+            hint,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply { bottomMargin = dp(48) }
         )
-        hintParams.bottomMargin = dp(48)
-        root.addView(hint, hintParams)
         val detector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            override fun onScaleBegin(d: ScaleGestureDetector): Boolean {
-                pinchStartScale = currentScale()
-                pinchLatestScale = pinchStartScale
-                return true
-            }
+            override fun onScaleBegin(d: ScaleGestureDetector): Boolean = true
 
             override fun onScale(d: ScaleGestureDetector): Boolean {
                 val sf = (pinchStartScale * d.scaleFactor).coerceIn(0.25, 2.0)
                 pinchLatestScale = sf
-                val now = SystemClock.uptimeMillis()
-                if (now - lastPreviewAt >= 40L) {
-                    lastPreviewAt = now
-                    // Vista previa en memoria (sin escribir config.json en cada
-                    // frame): la persistencia ocurre al soltar en endPinch.
-                    io.execute {
-                        try {
-                            Mobile.setScaleFactorPreview(sf)
-                        } catch (_: Throwable) {
-                        }
-                        handler.post {
-                            if (!minimized) renderPet()
-                        }
+                val k = (sf / pinchStartScale).toFloat()
+                pet?.scaleX = k
+                pet?.scaleY = k
+                if (petP != null) {
+                    val nw = max(1, (startW * k).roundToInt())
+                    val nh = max(1, (startH * k).roundToInt())
+                    // Crece alrededor del centro: la esquina se desplaza la mitad.
+                    petP.width = nw
+                    petP.height = nh
+                    petP.x = startX + (startW - nw) / 2
+                    petP.y = startY + (startH - nh) / 2
+                    try {
+                        windowManager.updateViewLayout(pet, petP)
+                    } catch (_: Throwable) {
                     }
                 }
                 return true
@@ -722,7 +726,7 @@ class OverlayService : Service() {
             if (event.actionMasked == MotionEvent.ACTION_UP ||
                 event.actionMasked == MotionEvent.ACTION_CANCEL
             ) {
-                endPinch(event.actionMasked == MotionEvent.ACTION_UP)
+                endPinch(event.actionMasked == MotionEvent.ACTION_UP, pet, petP, startX, startY, startW, startH)
             }
             true
         }
@@ -745,7 +749,9 @@ class OverlayService : Service() {
         pinchParams = params
     }
 
-    private fun endPinch(persist: Boolean) {
+    // cancelPinch cierra la vista previa sin aplicar cambios (rotación, cierre
+    // del servicio o minimizar): sólo se quita la capa temporal.
+    private fun cancelPinch() {
         val view = pinchView ?: return
         pinchView = null
         pinchParams = null
@@ -753,31 +759,54 @@ class OverlayService : Service() {
             windowManager.removeView(view)
         } catch (_: Throwable) {
         }
-        if (persist) {
-            val finalScale = pinchLatestScale
-            io.execute {
+        petView?.scaleX = 1f
+        petView?.scaleY = 1f
+    }
+
+    // endPinch restaura la transformación temporal y, si se confirma, aplica la
+    // escala una sola vez (Go recompone y guarda). Si se cancela no cambia nada.
+    private fun endPinch(
+        persist: Boolean,
+        pet: View?,
+        petP: WindowManager.LayoutParams?,
+        startX: Int,
+        startY: Int,
+        startW: Int,
+        startH: Int
+    ) {
+        val view = pinchView ?: return
+        pinchView = null
+        pinchParams = null
+        try {
+            windowManager.removeView(view)
+        } catch (_: Throwable) {
+        }
+        pet?.scaleX = 1f
+        pet?.scaleY = 1f
+        if (!persist) {
+            if (petP != null) {
+                petP.width = startW
+                petP.height = startH
+                petP.x = startX
+                petP.y = startY
                 try {
-                    Mobile.setScaleFactor(finalScale)
+                    windowManager.updateViewLayout(pet, petP)
                 } catch (_: Throwable) {
-                }
-                handler.post {
-                    if (!minimized) {
-                        renderPet()
-                        Toast.makeText(applicationContext, formatScale(finalScale), Toast.LENGTH_SHORT)
-                            .show()
-                    }
                 }
             }
-        } else {
-            // Cancelado: se deshace la vista previa en memoria sin escribir disco.
-            val saved = pinchSavedScale
-            io.execute {
-                try {
-                    Mobile.setScaleFactorPreview(saved)
-                } catch (_: Throwable) {
-                }
-                handler.post {
-                    if (!minimized) renderPet()
+            return
+        }
+        val finalScale = pinchLatestScale
+        io.execute {
+            try {
+                Mobile.setScaleFactor(finalScale)
+            } catch (_: Throwable) {
+            }
+            handler.post {
+                if (!minimized) {
+                    renderPet()
+                    Toast.makeText(applicationContext, formatScale(finalScale), Toast.LENGTH_SHORT)
+                        .show()
                 }
             }
         }
@@ -788,7 +817,7 @@ class OverlayService : Service() {
         hideMenu()
         hideEmoteFan()
         hideEmoteBubble()
-        if (pinchView != null) endPinch(false)
+        cancelPinch()
         savePosition()
         handler.removeCallbacks(tickRunnable)
         removePetView()
