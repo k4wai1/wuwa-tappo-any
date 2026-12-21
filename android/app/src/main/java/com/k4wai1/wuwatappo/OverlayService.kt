@@ -31,6 +31,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.Choreographer
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
@@ -95,6 +96,9 @@ class OverlayService : Service() {
 
     private var chestView: View? = null
     private var chestPopupView: ChestDropView? = null
+    private var pendingMoveView: View? = null
+    private var pendingMoveParams: WindowManager.LayoutParams? = null
+    private var moveScheduled = false
     private var chestPopupAnimator: ValueAnimator? = null
     private var chestPopupHide: Runnable? = null
     private var chestCountdown: Runnable? = null
@@ -286,11 +290,16 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         )
         params.gravity = Gravity.TOP or Gravity.START
+        // Margen transparente fijo: squash/stretch, brillo y el badge caben
+        // dentro de la ventana sin necesidad de cambiar su tamaño.
+        params.width = dp(PET_PAD_DP * 2)
+        params.height = dp(PET_PAD_DP * 2)
         positioned = prefs.contains(KEY_X) && prefs.contains(KEY_Y)
         if (positioned) {
             params.x = prefs.getInt(KEY_X, 0)
             params.y = prefs.getInt(KEY_Y, 0)
         }
+        view.setPadding(dp(PET_PAD_DP), dp(PET_PAD_DP), dp(PET_PAD_DP), dp(PET_PAD_DP))
         view.setOnTouchListener { _, event -> onPetTouch(event) }
         windowManager.addView(view, params)
         petView = view
@@ -508,10 +517,10 @@ class OverlayService : Service() {
                         if (nx != params.x || ny != params.y) {
                             params.x = nx
                             params.y = ny
-                            try {
-                                windowManager.updateViewLayout(view, params)
-                            } catch (_: Throwable) {
-                            }
+                            // Sólo cambia la posición: width/height se mantienen
+                            // para no reasignar buffers, y se aplica 1 vez por
+                            // VSync en lugar de por cada MotionEvent.
+                            queuePositionUpdate(view, params)
                         }
                     }
                 }
@@ -524,6 +533,27 @@ class OverlayService : Service() {
             }
         }
         return true
+    }
+
+    // queuePositionUpdate agrupa los cambios de posición del arrastre a uno
+    // por VSync con Choreographer: varios MotionEvent en el mismo frame no
+    // provocan varias llamadas a updateViewLayout.
+    private fun queuePositionUpdate(view: View, params: WindowManager.LayoutParams) {
+        pendingMoveView = view
+        pendingMoveParams = params
+        if (moveScheduled) return
+        moveScheduled = true
+        Choreographer.getInstance().postFrameCallback { _ ->
+            moveScheduled = false
+            val v = pendingMoveView ?: return@postFrameCallback
+            val p = pendingMoveParams ?: return@postFrameCallback
+            pendingMoveView = null
+            pendingMoveParams = null
+            try {
+                windowManager.updateViewLayout(v, p)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun renderPet() {
@@ -622,8 +652,6 @@ class OverlayService : Service() {
         )
         val w = view.measuredWidth.coerceAtLeast(1)
         val h = view.measuredHeight.coerceAtLeast(1)
-        val oldW = params.width
-        val oldH = params.height
         val oldX = params.x
         val oldY = params.y
         val size = screenSize()
@@ -637,13 +665,10 @@ class OverlayService : Service() {
             params.x = params.x.coerceIn(0, max(0, sw - w))
             params.y = params.y.coerceIn(0, max(0, sh - h))
         }
-        params.width = w
-        params.height = h
-        if (oldW != w || oldH != h || oldX != params.x || oldY != params.y) {
-            try {
-                windowManager.updateViewLayout(view, params)
-            } catch (_: Throwable) {
-            }
+        // La ventana mantiene tamaño fijo (con margen): sólo se mueve si hace
+        // falta, nunca se redimensiona por frame.
+        if (oldX != params.x || oldY != params.y) {
+            queuePositionUpdate(view, params)
         }
         scheduleNext(frame)
     }
@@ -1626,15 +1651,18 @@ class OverlayService : Service() {
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             computeBadge()
-            val w = max(dispW, badgeW).coerceAtLeast(1)
-            val h = (badgeH + dispH).coerceAtLeast(1)
+            val w = max(dispW, badgeW).coerceAtLeast(1) + paddingLeft + paddingRight
+            val h = (badgeH + dispH).coerceAtLeast(1) + paddingTop + paddingBottom
             setMeasuredDimension(w, h)
         }
 
         override fun onDraw(canvas: Canvas) {
             val b = bitmap ?: return
             if (bmpW <= 0 || bmpH <= 0 || dispW <= 0 || dispH <= 0) return
-            val viewW = width.toFloat()
+            val viewW = (width - paddingLeft - paddingRight).toFloat()
+            // Todo el contenido (badge + pet) se dibuja dentro del área útil.
+            canvas.save()
+            canvas.translate(paddingLeft.toFloat(), paddingTop.toFloat())
             if (badgeVisible) {
                 drawBadge(canvas, viewW)
             }
@@ -1648,6 +1676,7 @@ class OverlayService : Service() {
             matrix.postTranslate(petX + dispW / 2f + offX, petY + dispH / 2f + offY)
             bmpPaint.alpha = (bitmapAlpha.coerceIn(0f, 1f) * 255f).roundToInt()
             canvas.drawBitmap(b, matrix, bmpPaint)
+            canvas.restore()
         }
 
         private fun drawBadge(canvas: Canvas, viewW: Float) {
@@ -1947,6 +1976,7 @@ class OverlayService : Service() {
         private const val MAX_POLL_TAPS = 10
         private const val CHEST_HINT_MS = 30000L
         private const val CHEST_COUNTDOWN_MS = 1000L
+        private const val PET_PAD_DP = 24
         private const val CHEST_PRESS_MS = 480L
         private const val CHEST_PRESS_DELAY_MS = 180L
         private const val CHEST_POPUP_DP = 180

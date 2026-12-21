@@ -483,6 +483,20 @@ type chestListResponse struct {
 	Note               string           `json:"note"`
 }
 
+// emitChests publica el estado de cofres al listener (no bloqueante).
+func emitChests(states []api.ChestState) {
+	var l, r api.ChestState
+	for _, s := range states {
+		switch s.Place {
+		case "left":
+			l = s
+		case "right":
+			r = s
+		}
+	}
+	emitChest(l.Ready, l.RemainingMs, l.MissingClicks, r.Ready, r.RemainingMs, r.MissingClicks)
+}
+
 // chestSnapshot reúne el estado de cofres: user/me, reloj del servidor y
 // clics disponibles (del motor live si existe, si no del total de user/me).
 func (b *bridge) chestSnapshot(ctx context.Context, client *api.Client, user api.User) (chestListResponse, error) {
@@ -537,6 +551,7 @@ func ListChests() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	emitChests(resp.Chests)
 	raw, _ := json.Marshal(resp)
 	return string(raw), nil
 }
@@ -611,6 +626,7 @@ func OpenChest(place string) (string, error) {
 // restante de 80013 (~30 s) y el ResolutionMode actual.
 func SyncStatusJSON() (string, error) {
 	st := SyncStatus()
+	emitCounter(st.TotalClickCount)
 	raw, err := json.Marshal(st)
 	if err != nil {
 		return "", err

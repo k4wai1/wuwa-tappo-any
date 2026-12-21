@@ -138,6 +138,9 @@ type bridge struct {
 	// epoch sube en cada Init para que el pre-calentado en segundo plano de un
 	// estado anterior se detenga en vez de tocar el nuevo.
 	epoch int64
+	// loadoutVersion sube al cambiar personaje/accesorio/resolución/assets:
+	// Android recarga sus bitmaps cuando cambia.
+	loadoutVersion int64
 
 	resolutionMode    pet.ResolutionMode
 	compositeCache    *pet.Cache
@@ -150,6 +153,10 @@ type bridge struct {
 	// volver de press a idle.
 	pngCache map[string][]byte
 	pngOrder []string
+	// loadoutKeyPrefix agrupa las claves del loadout actual y loadoutKeys las
+	// va enumerando para la precarga de Android (máx. body1..3 × head1..2).
+	loadoutKeyPrefix string
+	loadoutKeys      []string
 
 	hasUser bool
 	user    api.User
@@ -1008,6 +1015,8 @@ func OnTaps(n int32) error {
 		b.pet.TriggerTap(0)
 	}
 	b.lastFrame = time.Now()
+	// El contador sube al instante: Android lo pinta sin esperar a un sondeo.
+	emitCounter(b.eng.Stats().LocalTotal)
 	return nil
 }
 
@@ -1220,6 +1229,17 @@ func (b *bridge) dropAssetsStoreLocked() {
 	b.layerCache.Clear()
 	b.pngCache = make(map[string][]byte)
 	b.pngOrder = nil
+	b.loadoutKeyPrefix = ""
+	b.loadoutKeys = nil
+	b.bumpLoadoutLocked()
+}
+
+// bumpLoadoutLocked sube la versión del loadout (personaje/accesorio/resolución/
+// assets) y avisa a Android para que recargue sus bitmaps. Debe llamarse con mu
+// retenido: sólo encola el evento, nunca invoca Kotlin.
+func (b *bridge) bumpLoadoutLocked() {
+	b.loadoutVersion++
+	emitLoadout(b.loadoutVersion)
 }
 
 func (b *bridge) reloadLocalSpriteLocked() {
@@ -1228,11 +1248,13 @@ func (b *bridge) reloadLocalSpriteLocked() {
 		b.sprite = proceduralSprite()
 		b.spriteFull = b.sprite
 		b.spriteSrc = "procedural"
+		b.bumpLoadoutLocked()
 		return
 	}
 	b.sprite = img
 	b.spriteFull = full
 	b.spriteSrc = src
+	b.bumpLoadoutLocked()
 }
 
 func (b *bridge) loadLocalSpriteLocked() (*image.NRGBA, *image.NRGBA, string, error) {

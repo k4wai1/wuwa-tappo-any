@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -60,6 +61,18 @@ type compositeMeta struct {
 
 // SetResolutionMode selecciona "native" (100 %) o "half" (50 %) del bitmap
 // compuesto sin alterar el zoom visual ScaleFactor.
+// LoadoutVersion devuelve la versión actual del loadout (personaje, accesorio,
+// resolución y assets). Android la usa como clave de su caché de bitmaps.
+func LoadoutVersion() int64 {
+	mu.Lock()
+	defer mu.Unlock()
+	return b.loadoutVersion
+}
+
+func LoadoutChanged(version int64) {
+	emitLoadout(version)
+}
+
 func SetResolutionMode(mode string) error {
 	m, err := pet.ParseResolutionMode(mode)
 	if err != nil {
@@ -71,6 +84,7 @@ func SetResolutionMode(mode string) error {
 		return errors.New("mobile: llama a Init primero")
 	}
 	b.resolutionMode = m
+	b.bumpLoadoutLocked()
 	return nil
 }
 
@@ -291,6 +305,11 @@ func (b *bridge) compositeForStateLocked(ctx context.Context, st pet.State) (*im
 	}
 	frameKey := mode.String() + "|" + strings.Join(parts, "|") + "|" + st.FrameKey()
 	meta := compositeMeta{key: frameKey, baseW: baseW, baseH: baseH, real: real, layers: len(layers)}
+	if b.loadoutKeyPrefix != frameKeyPrefix(mode, parts) {
+		b.loadoutKeyPrefix = frameKeyPrefix(mode, parts)
+		b.loadoutKeys = nil
+	}
+	b.noteFrameKeyLocked(frameKey)
 	if b.compositeCache != nil {
 		if img, ok := b.compositeCache.Get(frameKey); ok {
 			if n, ok := img.(*image.NRGBA); ok {
@@ -315,6 +334,78 @@ func (b *bridge) touchCompositeKeyLocked(key string) {
 		b.lastCompositeKey = key
 		b.compositeRevision++
 	}
+}
+
+// frameKeyPrefix agrupa las claves de un mismo loadout (resolución + capas):
+// dentro de él sólo varía la acción de cuerpo/cabeza.
+func frameKeyPrefix(mode pet.ResolutionMode, parts []string) string {
+	return mode.String() + "|" + strings.Join(parts, "|")
+}
+
+// noteFrameKeyLocked registra una clave vista del loadout actual (máx. las 6
+// combinaciones body1..3 × head1..2).
+func (b *bridge) noteFrameKeyLocked(key string) {
+	for _, k := range b.loadoutKeys {
+		if k == key {
+			return
+		}
+	}
+	if len(b.loadoutKeys) >= 6 {
+		return
+	}
+	b.loadoutKeys = append(b.loadoutKeys, key)
+}
+
+// LoadoutFrameKeys devuelve JSON con las claves de frame conocidas del loadout
+// actual, para que Android precargue todos sus bitmaps de una vez.
+func LoadoutFrameKeys() (string, error) {
+	mu.Lock()
+	keys := append([]string(nil), b.loadoutKeys...)
+	version := b.loadoutVersion
+	mu.Unlock()
+	raw, err := json.Marshal(map[string]any{"version": version, "keys": keys})
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// FrameBitmapPNG devuelve el PNG compuesto de una clave de frame del loadout
+// (precarga de Android). Pix vacío: Android sólo necesita el PNG.
+func FrameBitmapPNG(frameKey string) ([]byte, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if !b.inited {
+		return nil, errors.New("mobile: llama a Init primero")
+	}
+	if b.pngCache != nil {
+		if png, ok := b.pngCache[frameKey]; ok {
+			return png, nil
+		}
+	}
+	img, ok := b.compositeCacheImage(frameKey)
+	if !ok {
+		return nil, nil
+	}
+	encoded, err := pet.EncodePNG(img)
+	if err != nil {
+		return nil, err
+	}
+	b.cachePNGKeyLocked(frameKey, encoded)
+	return encoded, nil
+}
+
+// compositeCacheImage recupera del LRU el compuesto de una clave ya compuesta.
+func (b *bridge) compositeCacheImage(key string) (*image.NRGBA, bool) {
+	if b.compositeCache == nil {
+		return nil, false
+	}
+	img, ok := b.compositeCache.Get(key)
+	if !ok {
+		return nil, false
+	}
+	n, ok := img.(*image.NRGBA)
+	return n, ok
 }
 
 func (b *bridge) loadComposeLayersLocked(ctx context.Context, st pet.State) (layers []pet.ComposeLayer, baseW, baseH int, parts []string, real bool, err error) {
