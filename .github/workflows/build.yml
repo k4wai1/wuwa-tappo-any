@@ -70,10 +70,12 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Initialize gomobile
         run: gomobile init
-      - name: Build Go mobile AAR (arm64)
+      - name: Build Go mobile AAR (arm64 + armv7)
         run: |
           mkdir -p android/app/libs
-          gomobile bind -target=android/arm64 -javapkg=com.k4wai1.wuwatappo -o android/app/libs/wuwatappo.aar ./mobile
+          # arm64 cubre casi todos los Android modernos; armv7 permite probar en
+          # telefonos de 32 bits. Ambas ABIs se compilan siempre en CI.
+          gomobile bind -target=android/arm64,android/arm -javapkg=com.k4wai1.wuwatappo -o android/app/libs/wuwatappo.aar ./mobile
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
