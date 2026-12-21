@@ -473,3 +473,36 @@ func TestComposeChestRewardUsesBaseMaskAndPrize(t *testing.T) {
 		t.Fatalf("el premio debe respetar la máscara: %+v", c)
 	}
 }
+
+func TestSetScaleFactorPreviewDoesNotPersist(t *testing.T) {
+	setupBridge(t)
+	if err := SetScaleFactor(0.8); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetScaleFactorPreview(1.4); err != nil {
+		t.Fatal(err)
+	}
+	if got := SyncStatus().ScaleFactor; got != 1.4 {
+		t.Fatalf("vista previa en memoria = %.2f, quiero 1.40", got)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ScaleFactor != 0.8 {
+		t.Fatalf("la vista previa no debe escribir en disco: persistido %.2f", cfg.ScaleFactor)
+	}
+	if err := SetScaleFactor(1.4); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ScaleFactor != 1.4 {
+		t.Fatalf("al soltar debe persistir 1.40, hay %.2f", cfg.ScaleFactor)
+	}
+	if err := SetScaleFactorPreview(math.NaN()); err == nil {
+		t.Fatal("NaN debe rechazarse")
+	}
+}

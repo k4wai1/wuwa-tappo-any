@@ -92,6 +92,7 @@ class OverlayService : Service() {
 
     private var pinchStartScale = 0.5
     private var pinchLatestScale = 0.5
+    private var pinchSavedScale = 0.5
 
     private var chestView: View? = null
     private var chestPopupView: ChestDropView? = null
@@ -670,6 +671,7 @@ class OverlayService : Service() {
         val start = currentScale()
         pinchStartScale = start
         pinchLatestScale = start
+        pinchSavedScale = start
         var lastPreviewAt = 0L
         val root = FrameLayout(this)
         val hint = TextView(this).apply {
@@ -698,11 +700,13 @@ class OverlayService : Service() {
                 val sf = (pinchStartScale * d.scaleFactor).coerceIn(0.25, 2.0)
                 pinchLatestScale = sf
                 val now = SystemClock.uptimeMillis()
-                if (now - lastPreviewAt >= 50L) {
+                if (now - lastPreviewAt >= 40L) {
                     lastPreviewAt = now
+                    // Vista previa en memoria (sin escribir config.json en cada
+                    // frame): la persistencia ocurre al soltar en endPinch.
                     io.execute {
                         try {
-                            Mobile.setScaleFactor(sf)
+                            Mobile.setScaleFactorPreview(sf)
                         } catch (_: Throwable) {
                         }
                         handler.post {
@@ -762,6 +766,18 @@ class OverlayService : Service() {
                         Toast.makeText(applicationContext, formatScale(finalScale), Toast.LENGTH_SHORT)
                             .show()
                     }
+                }
+            }
+        } else {
+            // Cancelado: se deshace la vista previa en memoria sin escribir disco.
+            val saved = pinchSavedScale
+            io.execute {
+                try {
+                    Mobile.setScaleFactorPreview(saved)
+                } catch (_: Throwable) {
+                }
+                handler.post {
+                    if (!minimized) renderPet()
                 }
             }
         }
@@ -1473,6 +1489,7 @@ class OverlayService : Service() {
         private var typeface: Typeface? = null
         private var bitmapAlpha = 1f
         private var fadeAnimator: ValueAnimator? = null
+        private var hasBitmap = false
 
         private val matrix = Matrix()
         private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
@@ -1538,15 +1555,22 @@ class OverlayService : Service() {
             typeface = tf
             if (changed) {
                 fadeAnimator?.cancel()
-                bitmapAlpha = 0f
-                fadeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 150L
-                    addUpdateListener {
-                        bitmapAlpha = it.animatedValue as Float
-                        invalidate()
+                // Fade sólo en la primera carga: entre parpadeos o pulsaciones
+                // el bitmap cambia a menudo y un fade por frame haría parpadear.
+                if (!hasBitmap) {
+                    bitmapAlpha = 0f
+                    fadeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                        duration = 150L
+                        addUpdateListener {
+                            bitmapAlpha = it.animatedValue as Float
+                            invalidate()
+                        }
+                        start()
                     }
-                    start()
+                } else {
+                    bitmapAlpha = 1f
                 }
+                hasBitmap = true
             }
             invalidate()
         }
