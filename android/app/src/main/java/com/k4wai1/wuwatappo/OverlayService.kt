@@ -1,6 +1,10 @@
 package com.k4wai1.wuwatappo
 
 import android.animation.ValueAnimator
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -249,6 +253,9 @@ class OverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Foreground: sin esto el sistema marca el proceso como cached cuando
+        // el juego pasa a primer plano y puede matarlo (el pet desaparecía).
+        startForeground(NOTIF_ID, buildNotification())
         if (petView == null && bubbleView == null) {
             try {
                 Mobile.resetBitmapKnown()
@@ -260,6 +267,42 @@ class OverlayService : Service() {
         startChestHint()
         if (!minimized) renderPet()
         return START_NOT_STICKY
+    }
+
+    // buildNotification crea el canal (una vez) y la notificación mínima que
+    // exige un foreground service; abrirla vuelve a la actividad principal.
+    private fun buildNotification(): Notification {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            nm.getNotificationChannel(NOTIF_CHANNEL) == null
+        ) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    NOTIF_CHANNEL,
+                    getString(R.string.app_name),
+                    NotificationManager.IMPORTANCE_LOW
+                )
+            )
+        }
+        val open = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, NOTIF_CHANNEL)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        return builder
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(R.string.status_overlay_started))
+            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .build()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -2293,6 +2336,8 @@ class OverlayService : Service() {
         private const val CHEST_HINT_MS = 30000L
         private const val CHEST_COUNTDOWN_MS = 1000L
         private const val PET_PAD_DP = 24
+        private const val NOTIF_ID = 1
+        private const val NOTIF_CHANNEL = "overlay"
         private const val CHEST_PRESS_MS = 480L
         private const val CHEST_PRESS_DELAY_MS = 180L
         private const val CHEST_POPUP_DP = 180
