@@ -1535,7 +1535,8 @@ class OverlayService : Service() {
         private var dispW = 0
         private var dispH = 0
         private var offX = 0f
-        private var offY = 0f        private var total = 0L
+        private var offY = 0f
+        private var total = 0L
         private var status = "synced"
         private var sf = 0.5f
         private var typeface: Typeface? = null
