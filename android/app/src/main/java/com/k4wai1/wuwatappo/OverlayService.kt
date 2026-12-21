@@ -97,12 +97,18 @@ class OverlayService : Service() {
 
     private var pinchStartScale = 0.5
     private var pinchLatestScale = 0.5
+    private var pinchSavedW = 0
+    private var pinchSavedH = 0
+    private var pinchSavedX = 0
+    private var pinchSavedY = 0
 
     private var chestView: View? = null
     private var chestPopupView: ChestDropView? = null
     private var pendingMoveView: View? = null
     private var pendingMoveParams: WindowManager.LayoutParams? = null
     private var moveScheduled = false
+    private var loadoutVersion = -1L
+    private var loadedLayers: Map<String, Bitmap>? = null
     private var chestPopupAnimator: ValueAnimator? = null
     private var chestPopupHide: Runnable? = null
     private var chestCountdown: Runnable? = null
@@ -136,10 +142,29 @@ class OverlayService : Service() {
                     badgeVisible
                 }
                 petView?.setBadgeVisible(badgeVisible)
+                reloadLoadout()
                 renderPet()
                 refreshChestHint()
             }
         }
+    }
+
+    // Listeners del push de Go: contador, cofres y loadout se aplican al
+    // instante en el hilo principal (el mismo evento que ve MainActivity).
+    private val counterListener: (Long) -> Unit = { total ->
+        petView?.setTotal(total)
+    }
+    private val chestListener: (StateBridge.ChestState) -> Unit = { st ->
+        val anyReady = st.leftReady || st.rightReady
+        setChestHint(anyReady)
+        petView?.setChestCountdown(
+            min(st.leftWaitMs, st.rightWaitMs).takeIf { !anyReady } ?: 0L,
+            min(st.leftMissing, st.rightMissing).takeIf { !anyReady } ?: 0L
+        )
+    }
+    private val loadoutListener: (Long) -> Unit = { _ ->
+        reloadLoadout()
+        if (!minimized) renderPet()
     }
 
     private var positioned = false
@@ -217,6 +242,10 @@ class OverlayService : Service() {
         gestureDetector = GestureDetector(this, gestureListener)
         touchMode = normalizeTouchMode(settingsPrefs.getString(KEY_TOUCH_MODE, MODE_PET))
         settingsPrefs.registerOnSharedPreferenceChangeListener(settingsListener)
+        StateBridge.install()
+        StateBridge.addCounterListener(counterListener)
+        StateBridge.addChestListener(chestListener)
+        StateBridge.addLoadoutListener(loadoutListener)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -259,6 +288,9 @@ class OverlayService : Service() {
     override fun onDestroy() {
         destroyed = true
         settingsPrefs.unregisterOnSharedPreferenceChangeListener(settingsListener)
+        StateBridge.removeCounterListener(counterListener)
+        StateBridge.removeChestListener(chestListener)
+        StateBridge.removeLoadoutListener(loadoutListener)
         handler.removeCallbacksAndMessages(null)
         hideMenu()
         hideEmoteFan()
@@ -294,10 +326,11 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         )
         params.gravity = Gravity.TOP or Gravity.START
-        // Margen transparente fijo: squash/stretch, brillo y el badge caben
-        // dentro de la ventana sin necesidad de cambiar su tamaño.
-        params.width = dp(PET_PAD_DP * 2)
-        params.height = dp(PET_PAD_DP * 2)
+        // La ventana se ajusta al contenido (pet + badge + margen): nunca se
+        // redimensiona por frame ni durante el pinch, así no se reasignan
+        // buffers. El margen transparente deja sitio a squash/brillo/badge.
+        params.width = WindowManager.LayoutParams.WRAP_CONTENT
+        params.height = WindowManager.LayoutParams.WRAP_CONTENT
         positioned = prefs.contains(KEY_X) && prefs.contains(KEY_Y)
         if (positioned) {
             params.x = prefs.getInt(KEY_X, 0)
@@ -514,8 +547,8 @@ class OverlayService : Service() {
                         hideMenu()
                     }
                     if (moved) {
-                        val nx = (startX + dx.roundToInt()).coerceIn(0, max(0, screenW - params.width))
-                        val ny = (startY + dy.roundToInt()).coerceIn(0, max(0, screenH - params.height))
+                        val nx = (startX + dx.roundToInt()).coerceIn(0, max(0, screenW - view.width))
+                        val ny = (startY + dy.roundToInt()).coerceIn(0, max(0, screenH - view.height))
                         if (nx != params.x || ny != params.y) {
                             params.x = nx
                             params.y = ny
@@ -556,6 +589,59 @@ class OverlayService : Service() {
             } catch (_: Throwable) {
             }
         }
+    }
+
+    // reloadLoadout precarga en hilo de E/S todos los frames del loadout actual
+    // (body1..3 × head1..2) y hace el swap atómico al terminar: durante la
+    // animación no se cruzan bytes por JNI ni se decodifica nada.
+    private fun reloadLoadout() {
+        val version = try {
+            Mobile.loadoutVersion()
+        } catch (_: Throwable) {
+            return
+        }
+        if (version == loadoutVersion && loadedLayers != null) return
+        io.execute {
+            val keys = try {
+                parseLoadoutKeys(Mobile.loadoutFrameKeys())
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            val layers = HashMap<String, Bitmap>()
+            for (key in keys) {
+                val png = try {
+                    Mobile.frameBitmapPNG(key)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (png == null || png.isEmpty()) continue
+                val bmp = try {
+                    BitmapFactory.decodeByteArray(png, 0, png.size)
+                } catch (_: Throwable) {
+                    null
+                }
+                // La clave completa es "mode|parts|bodyN-headM": se indexa por
+                // el sufijo de acción que usa currentBitmap().
+                if (bmp != null) layers[key.substringAfterLast('|')] = bmp
+            }
+            handler.post {
+                if (destroyed || layers.isEmpty()) return@post
+                loadedLayers = layers
+                loadoutVersion = version
+                petView?.setLayers(layers)
+            }
+        }
+    }
+
+    private fun parseLoadoutKeys(raw: String): List<String> {
+        val obj = org.json.JSONObject(raw)
+        val arr = obj.optJSONArray("keys") ?: return emptyList()
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val k = arr.optString(i, "")
+            if (k.isNotEmpty()) out.add(k)
+        }
+        return out
     }
 
     private fun renderPet() {
@@ -648,12 +734,22 @@ class OverlayService : Service() {
             sf.toFloat(),
             font
         )
-        view.measure(
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-        )
-        val w = view.measuredWidth.coerceAtLeast(1)
-        val h = view.measuredHeight.coerceAtLeast(1)
+        // La ventana es WRAP_CONTENT: el tamaño lo fija el layout de la vista,
+        // y sólo se mueve si hace falta (nunca se redimensiona por frame).
+        // Antes del primer layout, width/height son 0: se usa la medida del
+        // contenido sin tocar el layout real.
+        var w = view.width
+        var h = view.height
+        if (w <= 0 || h <= 0) {
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            w = view.measuredWidth
+            h = view.measuredHeight
+        }
+        w = w.coerceAtLeast(1)
+        h = h.coerceAtLeast(1)
         val oldX = params.x
         val oldY = params.y
         val size = screenSize()
@@ -667,8 +763,6 @@ class OverlayService : Service() {
             params.x = params.x.coerceIn(0, max(0, sw - w))
             params.y = params.y.coerceIn(0, max(0, sh - h))
         }
-        // La ventana mantiene tamaño fijo (con margen): sólo se mueve si hace
-        // falta, nunca se redimensiona por frame.
         if (oldX != params.x || oldY != params.y) {
             queuePositionUpdate(view, params)
         }
@@ -692,8 +786,8 @@ class OverlayService : Service() {
     }
 
     // startPinchResize abre una vista previa puramente visual del redimensionado:
-    // durante el gesto sólo se estira la vista del pet (sin recomponer ni tocar
-    // Go) y la ventana crece alrededor de su centro, así los dedos nunca pelean
+    // durante el gesto la ventana del pet pasa a MATCH_PARENT (una sola vez) y
+    // el pet se escala/dibuja alrededor de su centro, así los dedos nunca pelean
     // contra el tamaño de la ventana. Al soltar se aplica una única vez.
     private fun startPinchResize() {
         if (pinchView != null) return
@@ -702,10 +796,24 @@ class OverlayService : Service() {
         pinchLatestScale = pinchStartScale
         val pet = petView
         val petP = petParams
-        val startW = petP?.width ?: 1
-        val startH = petP?.height ?: 1
-        val startX = petP?.x ?: 0
-        val startY = petP?.y ?: 0
+        val size = screenSize()
+        pinchSavedW = petP?.width ?: 0
+        pinchSavedH = petP?.height ?: 0
+        pinchSavedX = petP?.x ?: 0
+        pinchSavedY = petP?.y ?: 0
+        if (pet != null && petP != null) {
+            // Un único cambio de layout al empezar: ventana fija a pantalla
+            // completa; durante el gesto no se vuelve a llamar.
+            petP.width = ViewGroup.LayoutParams.MATCH_PARENT
+            petP.height = ViewGroup.LayoutParams.MATCH_PARENT
+            petP.x = 0
+            petP.y = 0
+            try {
+                windowManager.updateViewLayout(pet, petP)
+            } catch (_: Throwable) {
+            }
+            pet.beginPinch(pinchSavedX, pinchSavedY, size.first)
+        }
         val hint = TextView(this).apply {
             text = getString(R.string.pinch_hint)
             setTextColor(resources.getColor(R.color.brown_dark))
@@ -729,22 +837,8 @@ class OverlayService : Service() {
             override fun onScale(d: ScaleGestureDetector): Boolean {
                 val sf = (pinchStartScale * d.scaleFactor).coerceIn(0.25, 2.0)
                 pinchLatestScale = sf
-                val k = (sf / pinchStartScale).toFloat()
-                pet?.scaleX = k
-                pet?.scaleY = k
-                if (petP != null) {
-                    val nw = max(1, (startW * k).roundToInt())
-                    val nh = max(1, (startH * k).roundToInt())
-                    // Crece alrededor del centro: la esquina se desplaza la mitad.
-                    petP.width = nw
-                    petP.height = nh
-                    petP.x = startX + (startW - nw) / 2
-                    petP.y = startY + (startH - nh) / 2
-                    try {
-                        windowManager.updateViewLayout(pet, petP)
-                    } catch (_: Throwable) {
-                    }
-                }
+                // Sólo transformación visual: cero layout, cero JNI.
+                pet?.setPinchK((sf / pinchStartScale).toFloat())
                 return true
             }
         })
@@ -753,7 +847,7 @@ class OverlayService : Service() {
             if (event.actionMasked == MotionEvent.ACTION_UP ||
                 event.actionMasked == MotionEvent.ACTION_CANCEL
             ) {
-                endPinch(event.actionMasked == MotionEvent.ACTION_UP, pet, petP, startX, startY, startW, startH)
+                endPinch(event.actionMasked == MotionEvent.ACTION_UP, pet)
             }
             true
         }
@@ -770,10 +864,29 @@ class OverlayService : Service() {
         try {
             windowManager.addView(root, params)
         } catch (_: Throwable) {
+            restorePetWindow()
             return
         }
         pinchView = root
         pinchParams = params
+    }
+
+    // restorePetWindow devuelve la ventana del pet a su tamaño/posición de
+    // reposo con un único updateViewLayout (fin o cancelación del pinch).
+    private fun restorePetWindow() {
+        val pet = petView ?: return
+        val petP = petParams ?: return
+        pet.endPinch()
+        if (pinchSavedW > 0 && pinchSavedH > 0) {
+            petP.width = pinchSavedW
+            petP.height = pinchSavedH
+            petP.x = pinchSavedX
+            petP.y = pinchSavedY
+        }
+        try {
+            windowManager.updateViewLayout(pet, petP)
+        } catch (_: Throwable) {
+        }
     }
 
     // cancelPinch cierra la vista previa sin aplicar cambios (rotación, cierre
@@ -786,21 +899,12 @@ class OverlayService : Service() {
             windowManager.removeView(view)
         } catch (_: Throwable) {
         }
-        petView?.scaleX = 1f
-        petView?.scaleY = 1f
+        restorePetWindow()
     }
 
-    // endPinch restaura la transformación temporal y, si se confirma, aplica la
-    // escala una sola vez (Go recompone y guarda). Si se cancela no cambia nada.
-    private fun endPinch(
-        persist: Boolean,
-        pet: View?,
-        petP: WindowManager.LayoutParams?,
-        startX: Int,
-        startY: Int,
-        startW: Int,
-        startH: Int
-    ) {
+    // endPinch restaura la ventana y, si se confirma, aplica la escala una sola
+    // vez (Go recompone y guarda). Si se cancela no cambia nada.
+    private fun endPinch(persist: Boolean, pet: PetView?) {
         val view = pinchView ?: return
         pinchView = null
         pinchParams = null
@@ -808,21 +912,8 @@ class OverlayService : Service() {
             windowManager.removeView(view)
         } catch (_: Throwable) {
         }
-        pet?.scaleX = 1f
-        pet?.scaleY = 1f
-        if (!persist) {
-            if (petP != null) {
-                petP.width = startW
-                petP.height = startH
-                petP.x = startX
-                petP.y = startY
-                try {
-                    windowManager.updateViewLayout(pet, petP)
-                } catch (_: Throwable) {
-                }
-            }
-            return
-        }
+        restorePetWindow()
+        if (!persist) return
         val finalScale = pinchLatestScale
         io.execute {
             try {
@@ -1559,6 +1650,7 @@ class OverlayService : Service() {
         private var badgeBaseline = 0f
         private var chestReady = false
         private var badgeVisible = true
+        private var chestHintText = ""
 
         // Animación en tiempo real en Kotlin (VSync): capas body/head, muelle del
         // toque y contador. Los Bitmap vienen de una caché por loadout; aquí no
@@ -1587,7 +1679,24 @@ class OverlayService : Service() {
             frameScheduled = false
             stepAnimation(frameTimeNanos / 1_000_000L)
             invalidate()
-            if (animating()) scheduleFrame()
+            // Si no hay animación en curso, no se mantiene VSync encendido:
+            // se despierta justo para el próximo parpadeo.
+            if (animating()) scheduleFrame() else scheduleBlink()
+        }
+        private val blinkRunnable = Runnable { scheduleFrame() }
+
+        private fun scheduleBlink() {
+            removeCallbacks(blinkRunnable)
+            if (!isAttachedToWindow || pinching) return
+            val delay = (nextBlinkAt - SystemClock.uptimeMillis()).coerceAtLeast(16L)
+            postDelayed(blinkRunnable, delay)
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+            removeCallbacks(blinkRunnable)
+            frameScheduled = false
         }
 
         private fun animating(): Boolean =
@@ -1605,6 +1714,65 @@ class OverlayService : Service() {
 
         fun setLayers(l: Map<String, Bitmap>) {
             layers = l
+            invalidate()
+        }
+
+        // Pinch: la ventana pasa a MATCH_PARENT una sola vez y el pet se
+        // dibuja escalado alrededor de su centro original. Ni width/height ni
+        // la posición se tocan por evento: sólo un updateViewLayout al entrar
+        // y otro al salir.
+        private var pinchK = 1f
+        private var pinchDX = 0f
+        private var pinchDY = 0f
+        private var pinching = false
+
+        fun beginPinch(windowX: Int, windowY: Int, screenW: Int) {
+            val innerOld = width - paddingLeft - paddingRight
+            val innerNew = screenW - paddingLeft - paddingRight
+            pinchDX = windowX + (innerOld - innerNew) / 2f
+            pinchDY = windowY.toFloat()
+            pinchK = 1f
+            pinching = true
+            invalidate()
+        }
+
+        fun setPinchK(k: Float) {
+            if (pinchK == k) return
+            pinchK = k
+            invalidate()
+        }
+
+        fun endPinch() {
+            if (!pinching) return
+            pinching = false
+            pinchK = 1f
+            pinchDX = 0f
+            pinchDY = 0f
+            invalidate()
+            scheduleBlink()
+        }
+
+        fun setTotal(value: Long) {
+            if (total == value) return
+            total = value
+            val oldW = badgeW
+            val oldH = badgeH
+            computeBadge()
+            // Sólo si el badge cambia de tamaño hace falta re-medir la ventana.
+            if (badgeW != oldW || badgeH != oldH) requestLayout()
+            invalidate()
+        }
+
+        // setChestCountdown pinta el aviso de cofre bajo el badge sin llamar a
+        // Go: 0/0 oculta el texto cuando un cofre ya está listo (punto dorado).
+        fun setChestCountdown(waitMs: Long, missing: Long) {
+            val text = when {
+                waitMs > 0L -> formatRemaining(waitMs)
+                missing > 0L -> missing.toString()
+                else -> ""
+            }
+            if (chestHintText == text) return
+            chestHintText = text
             invalidate()
         }
 
@@ -1696,6 +1864,7 @@ class OverlayService : Service() {
             tf: Typeface?
         ) {
             val changed = bitmap !== b
+            val sizeChanged = dispW != dw || dispH != dh || total != totalValue
             bitmap = b
             bmpW = b.width
             bmpH = b.height
@@ -1707,6 +1876,9 @@ class OverlayService : Service() {
             status = statusValue
             sf = scaleFactor
             typeface = tf
+            // Sólo si cambia el tamaño del pet o el texto del badge hace falta
+            // volver a medir (WRAP_CONTENT); animar no cambia el tamaño.
+            if (sizeChanged) requestLayout()
             if (changed) {
                 fadeAnimator?.cancel()
                 // Fade sólo en la primera carga: entre parpadeos o pulsaciones
@@ -1753,7 +1925,12 @@ class OverlayService : Service() {
             computeBadge()
             val w = max(dispW, badgeW).coerceAtLeast(1) + paddingLeft + paddingRight
             val h = (badgeH + dispH).coerceAtLeast(1) + paddingTop + paddingBottom
-            setMeasuredDimension(w, h)
+            // Durante el pinch la ventana es MATCH_PARENT: respeta el tamaño
+            // exacto del spec en vez de imponer el del contenido.
+            setMeasuredDimension(
+                resolveSize(w, widthMeasureSpec),
+                resolveSize(h, heightMeasureSpec)
+            )
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -1763,17 +1940,28 @@ class OverlayService : Service() {
             // Todo el contenido (badge + pet) se dibuja dentro del área útil.
             canvas.save()
             canvas.translate(paddingLeft.toFloat(), paddingTop.toFloat())
+            if (pinching) {
+                // El contenido entero (badge incluido) se traslada a su sitio
+                // original; la ventana ya es MATCH_PARENT.
+                canvas.translate(pinchDX, pinchDY)
+            }
             if (badgeVisible) {
                 drawBadge(canvas, viewW)
             }
             val petX = (viewW - dispW) / 2f
             val petY = if (badgeVisible) badgeH.toFloat() else 0f
+            val cx = petX + dispW / 2f
+            val cy = petY + dispH / 2f
             matrix.reset()
             matrix.postScale(dispW.toFloat() / bmpW, dispH.toFloat() / bmpH)
             matrix.postTranslate(-dispW / 2f, -dispH / 2f)
             matrix.postScale(scaleXk, scaleYk)
             matrix.postRotate(Math.toDegrees(rotK.toDouble()).toFloat())
-            matrix.postTranslate(petX + dispW / 2f + offXk, petY + dispH / 2f + offYk)
+            matrix.postTranslate(cx + offX + offXk, cy + offY + offYk)
+            if (pinching) {
+                // Escala visual alrededor del centro del pet, sin tocar layout.
+                matrix.postScale(pinchK, pinchK, cx, cy)
+            }
             bmpPaint.alpha = (bitmapAlpha.coerceIn(0f, 1f) * 255f).roundToInt()
             canvas.drawBitmap(b, matrix, bmpPaint)
             canvas.restore()
@@ -1822,6 +2010,22 @@ class OverlayService : Service() {
                 badgeBaseline,
                 textPaint
             )
+            if (chestHintText.isNotEmpty()) {
+                val badgeTextSize = textPaint.textSize
+                textPaint.textSize = badgeH * 0.42f
+                textPaint.alpha = 230
+                val fm = textPaint.fontMetrics
+                canvas.drawText(
+                    chestHintText,
+                    viewW / 2f,
+                    badgeH + (fm.descent - fm.ascent),
+                    textPaint
+                )
+                textPaint.alpha = 255
+                // Restaura el tamaño del badge: drawBadge corre cada frame y
+                // no siempre va precedido de un onMeasure.
+                textPaint.textSize = badgeTextSize
+            }
         }
     }
 

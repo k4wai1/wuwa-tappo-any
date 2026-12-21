@@ -98,15 +98,10 @@ class MainActivity : Activity() {
         }
     }
 
-    // homeTick mantiene el contador de Inicio al día mientras la app está en
-    // primer plano (la pet y el menú no recargan la pantalla entera).
-    private val homeTick = object : Runnable {
-        override fun run() {
-            if (resumed && ready) {
-                refreshHomeCounters()
-                handler.postDelayed(this, 1000L)
-            }
-        }
+    // El contador de Inicio llega por push desde Go (mismo evento que el
+    // overlay): nunca hay desfase entre la burbuja y la pestaña Inicio.
+    private val counterListener: (Long) -> Unit = { total ->
+        homeCounter.text = total.toString()
     }
 
     @Volatile
@@ -229,14 +224,14 @@ class MainActivity : Activity() {
             handler.removeCallbacks(chestTick)
             handler.post(chestTick)
         }
-        handler.removeCallbacks(homeTick)
-        handler.post(homeTick)
+        StateBridge.install()
+        StateBridge.addCounterListener(counterListener)
     }
 
     override fun onPause() {
         resumed = false
         handler.removeCallbacks(chestTick)
-        handler.removeCallbacks(homeTick)
+        StateBridge.removeCounterListener(counterListener)
         super.onPause()
     }
 
