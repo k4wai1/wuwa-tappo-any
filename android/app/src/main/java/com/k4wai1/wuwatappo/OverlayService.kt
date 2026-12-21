@@ -53,6 +53,10 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private const val CHEST_POPUP_ANIM_MS = 2200L
+// Tiempos de acción de las capas del pet (replican internal/pet).
+private const val BODY_ACTION_MS = 220L
+private const val BLINK_MS = 250L
+private const val BLINK_INTERVAL_MS = 5000L
 
 class OverlayService : Service() {
     private lateinit var windowManager: WindowManager
@@ -459,13 +463,11 @@ class OverlayService : Service() {
 
     private fun triggerTap() {
         if (destroyed) return
+        petView?.triggerTap()
         io.execute {
             try {
                 Mobile.onTaps(1)
             } catch (_: Throwable) {
-            }
-            handler.post {
-                if (!minimized) renderPet()
             }
         }
     }
@@ -1532,12 +1534,8 @@ class OverlayService : Service() {
         // en cada tick.
         private var dispW = 0
         private var dispH = 0
-        private var scaleX = 1f
-        private var scaleY = 1f
         private var offX = 0f
-        private var offY = 0f
-        private var rotation = 0f
-        private var total = 0L
+        private var offY = 0f        private var total = 0L
         private var status = "synced"
         private var sf = 0.5f
         private var typeface: Typeface? = null
@@ -1561,8 +1559,112 @@ class OverlayService : Service() {
         private var chestReady = false
         private var badgeVisible = true
 
+        // Animación en tiempo real en Kotlin (VSync): capas body/head, muelle del
+        // toque y contador. Los Bitmap vienen de una caché por loadout; aquí no
+        // se llama a Go.
+        private var layers: Map<String, Bitmap>? = null
+        private var bodyAction = 1
+        private var headAction = 1
+        private var bodyUntil = 0L
+        private var headUntil = 0L
+        private var nextBlinkAt = 0L
+        private var scaleXk = 1f
+        private var scaleYk = 1f
+        private var vScaleX = 0f
+        private var vScaleY = 0f
+        private var offXk = 0f
+        private var offYk = 0f
+        private var vOffX = 0f
+        private var vOffY = 0f
+        private var rotK = 0f
+        private var vRot = 0f
+        private var lastStepAt = 0L
+        private var frameScheduled = false
+        private var tapping = false
+
+        private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
+            frameScheduled = false
+            stepAnimation(frameTimeNanos / 1_000_000L)
+            invalidate()
+            if (animating()) scheduleFrame()
+        }
+
+        private fun animating(): Boolean =
+            tapping || bodyAction != 1 || headAction != 1 ||
+                abs(scaleXk - 1f) > 0.001f || abs(scaleYk - 1f) > 0.001f ||
+                abs(offXk) > 0.05f || abs(offYk) > 0.05f || abs(rotK) > 0.001f ||
+                abs(vScaleX) > 0.01f || abs(vScaleY) > 0.01f ||
+                abs(vOffX) > 0.01f || abs(vOffY) > 0.01f || abs(vRot) > 0.01f
+
+        private fun scheduleFrame() {
+            if (frameScheduled) return
+            frameScheduled = true
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+
+        fun setLayers(l: Map<String, Bitmap>) {
+            layers = l
+            invalidate()
+        }
+
+        fun triggerTap() {
+            val nowMs = SystemClock.uptimeMillis()
+            bodyAction = if (bodyAction == 2) 3 else 2
+            bodyUntil = nowMs + BODY_ACTION_MS
+            vScaleX -= 0.8f
+            vScaleY -= 1.6f
+            vOffX += 6f
+            vOffY -= 9f
+            vRot += 2.4f
+            tapping = true
+            scheduleFrame()
+        }
+
+        // stepAnimation replica el muelle de internal/pet con el dt real del
+        // frame (mismas constantes) para que la animación sea idéntica.
+        private fun stepAnimation(nowMs: Long) {
+            val dtMs = if (lastStepAt == 0L) 0L else (nowMs - lastStepAt).coerceIn(0L, 250L)
+            lastStepAt = nowMs
+            if (dtMs == 0L) return
+            val dt = dtMs / 1000f
+
+            if (bodyUntil > 0L && nowMs >= bodyUntil) {
+                bodyUntil = 0L
+                bodyAction = 1
+                tapping = false
+            }
+            if (headUntil > 0L && nowMs >= headUntil) {
+                headUntil = 0L
+                headAction = 1
+            }
+            if (nowMs >= nextBlinkAt) {
+                nextBlinkAt = nowMs + BLINK_INTERVAL_MS
+                headAction = 2
+                headUntil = nowMs + BLINK_MS
+            }
+
+            val targetX = if (bodyUntil > nowMs) 0.86f else 1f
+            val targetY = if (bodyUntil > nowMs) 0.72f else 1f
+            var steps = (dtMs / 2).coerceAtLeast(1)
+            val h = dt / steps
+            while (steps-- > 0) {
+                vScaleX += (900f * (targetX - scaleXk) - 48f * vScaleX) * h
+                vScaleY += (900f * (targetY - scaleYk) - 48f * vScaleY) * h
+                scaleXk += vScaleX * h
+                scaleYk += vScaleY * h
+                vOffX += (220f * (0f - offXk) - 16f * vOffX) * h
+                vOffY += (220f * (0f - offYk) - 16f * vOffY) * h
+                offXk += vOffX * h
+                offYk += vOffY * h
+                vRot += (260f * (0f - rotK) - 18f * vRot) * h
+                rotK += vRot * h
+            }
+        }
+
         init {
             setWillNotDraw(false)
+            nextBlinkAt = SystemClock.uptimeMillis() + BLINK_INTERVAL_MS
+            scheduleFrame()
         }
 
         fun setChestReady(ready: Boolean) {
@@ -1598,11 +1700,8 @@ class OverlayService : Service() {
             bmpH = b.height
             dispW = dw
             dispH = dh
-            scaleX = sx
-            scaleY = sy
             offX = ox
             offY = oy
-            rotation = rot
             total = totalValue
             status = statusValue
             sf = scaleFactor
@@ -1657,7 +1756,7 @@ class OverlayService : Service() {
         }
 
         override fun onDraw(canvas: Canvas) {
-            val b = bitmap ?: return
+            val b = currentBitmap() ?: return
             if (bmpW <= 0 || bmpH <= 0 || dispW <= 0 || dispH <= 0) return
             val viewW = (width - paddingLeft - paddingRight).toFloat()
             // Todo el contenido (badge + pet) se dibuja dentro del área útil.
@@ -1671,12 +1770,24 @@ class OverlayService : Service() {
             matrix.reset()
             matrix.postScale(dispW.toFloat() / bmpW, dispH.toFloat() / bmpH)
             matrix.postTranslate(-dispW / 2f, -dispH / 2f)
-            matrix.postScale(scaleX, scaleY)
-            matrix.postRotate(Math.toDegrees(rotation.toDouble()).toFloat())
-            matrix.postTranslate(petX + dispW / 2f + offX, petY + dispH / 2f + offY)
+            matrix.postScale(scaleXk, scaleYk)
+            matrix.postRotate(Math.toDegrees(rotK.toDouble()).toFloat())
+            matrix.postTranslate(petX + dispW / 2f + offXk, petY + dispH / 2f + offYk)
             bmpPaint.alpha = (bitmapAlpha.coerceIn(0f, 1f) * 255f).roundToInt()
             canvas.drawBitmap(b, matrix, bmpPaint)
             canvas.restore()
+        }
+
+        // currentBitmap elige la capa del loadout según la acción actual
+        // (body1..3 / head1..2); sin caché de loadout usa el bitmap recibido.
+        private fun currentBitmap(): Bitmap? {
+            val l = layers
+            if (l != null) {
+                val key = "body$bodyAction-head$headAction"
+                l[key]?.let { return it }
+                l["body1-head1"]?.let { return it }
+            }
+            return bitmap
         }
 
         private fun drawBadge(canvas: Canvas, viewW: Float) {
