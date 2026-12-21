@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -258,6 +259,77 @@ func TestEquipCharacterReusesBagAndUpdatesLocalState(t *testing.T) {
 	}
 	if selected != 1 {
 		t.Fatalf("items seleccionados = %d, quiero 1", selected)
+	}
+}
+
+func TestEquippedEmotesOrderCapUniquenessAndEmpty(t *testing.T) {
+	mu.Lock()
+	oldInited := b.inited
+	oldUser := b.user
+	mu.Unlock()
+	t.Cleanup(func() {
+		mu.Lock()
+		b.inited = oldInited
+		b.user = oldUser
+		mu.Unlock()
+	})
+	mu.Lock()
+	b.inited = true
+	mu.Unlock()
+
+	cases := []struct {
+		name string
+		raw  string
+		want []int64
+	}{
+		{"sin emotes", `[]`, []int64{}},
+		{"sin campo", `null`, []int64{}},
+		{"orden", `[{"asset_id":31},{"asset_id":12},{"asset_id":44}]`, []int64{31, 12, 44}},
+		{"tope de 5", `[1,2,3,4,5,6,7]`, []int64{1, 2, 3, 4, 5}},
+		{"sin duplicados y tope", `[7,7,8,9,8,10,11,12]`, []int64{7, 8, 9, 10, 11}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			b.user.Emote = json.RawMessage(tc.raw)
+			mu.Unlock()
+			raw, err := EquippedEmotes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []int64
+			if err := json.Unmarshal([]byte(raw), &got); err != nil {
+				t.Fatalf("JSON inválido: %v (%s)", err, raw)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("emotes = %v, quiero %v", got, tc.want)
+			}
+			if len(got) > 5 {
+				t.Fatalf("emotes = %v supera el tope de 5", got)
+			}
+			seen := make(map[int64]bool, len(got))
+			for _, id := range got {
+				if seen[id] {
+					t.Fatalf("emote duplicado %d en %v", id, got)
+				}
+				seen[id] = true
+			}
+		})
+	}
+}
+
+func TestEquippedEmotesRequiresInit(t *testing.T) {
+	mu.Lock()
+	oldInited := b.inited
+	b.inited = false
+	mu.Unlock()
+	t.Cleanup(func() {
+		mu.Lock()
+		b.inited = oldInited
+		mu.Unlock()
+	})
+	if _, err := EquippedEmotes(); err == nil {
+		t.Fatal("EquippedEmotes sin Init debía fallar")
 	}
 }
 

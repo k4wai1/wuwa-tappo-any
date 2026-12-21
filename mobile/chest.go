@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"strings"
 )
 
 // Sub-overlay de cofre de la app original (docs/assets-audit.md §9.7.2–9.7.3
@@ -25,6 +26,25 @@ func ChestLevel(rarity string) int {
 		return 4
 	default:
 		return 1
+	}
+}
+
+// ChestRewardLabelKey elige la etiqueta de novedad de la tarjeta de recompensa.
+// Un duplicado tiene prioridad sobre el tipo. Devuelve una clave estable que
+// Android traduce a strings.xml (nunca texto visible desde Go).
+func ChestRewardLabelKey(assetType string, isDuplicate bool) string {
+	if isDuplicate {
+		return "duplicate"
+	}
+	switch strings.ToLower(strings.TrimSpace(assetType)) {
+	case "character_skin", "character_skin_atlas":
+		return "new_character"
+	case "accessory", "accessory_atlas":
+		return "new_accessory"
+	case "emote", "emote_atlas":
+		return "new_emote"
+	default:
+		return "new"
 	}
 }
 

@@ -394,6 +394,37 @@ func TestChestLevelNormalizesRarity(t *testing.T) {
 	}
 }
 
+func TestChestRewardLabelKeyTypesAndDuplicatePriority(t *testing.T) {
+	cases := []struct {
+		assetType string
+		dup       bool
+		want      string
+	}{
+		{"character_skin", false, "new_character"},
+		{"character_skin_atlas", false, "new_character"},
+		{" Character_Skin ", false, "new_character"},
+		{"accessory", false, "new_accessory"},
+		{"accessory_atlas", false, "new_accessory"},
+		{"emote", false, "new_emote"},
+		{"emote_atlas", false, "new_emote"},
+		{"mystery_type", false, "new"},
+		{"", false, "new"},
+	}
+	for _, tc := range cases {
+		if got := ChestRewardLabelKey(tc.assetType, tc.dup); got != tc.want {
+			t.Errorf("ChestRewardLabelKey(%q, %t) = %q, quiero %q", tc.assetType, tc.dup, got, tc.want)
+		}
+	}
+	for _, assetType := range []string{
+		"character_skin", "character_skin_atlas", "accessory",
+		"accessory_atlas", "emote", "emote_atlas", "mystery_type", "",
+	} {
+		if got := ChestRewardLabelKey(assetType, true); got != "duplicate" {
+			t.Errorf("duplicado %q = %q, quiero duplicate", assetType, got)
+		}
+	}
+}
+
 func TestComposeChestRewardUsesBaseMaskAndPrize(t *testing.T) {
 	base := image.NewNRGBA(image.Rect(0, 0, 40, 40))
 	for i := range base.Pix {

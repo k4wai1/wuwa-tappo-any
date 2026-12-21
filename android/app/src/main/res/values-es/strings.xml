@@ -81,6 +81,8 @@
     <string name="menu_resize">Redimensionar</string>
     <string name="menu_minimize">Minimizar</string>
     <string name="menu_open_chest">Abrir cofre</string>
+    <string name="menu_emotes">Emotes</string>
+    <string name="emotes_empty">No hay emotes equipados</string>
     <string name="menu_open_app">Abrir app</string>
     <string name="menu_close_overlay">Cerrar</string>
     <string name="menu_open_chest_hint">Abrir cofre · ¡listo!</string>
@@ -95,6 +97,11 @@
     <string name="chest_panel_cancel">Cancelar</string>
     <string name="chest_panel_error">No disponible: %1$s</string>
     <string name="chest_panel_loading">Consultando cofres…</string>
+    <string name="chest_reward_new">¡Nuevo!</string>
+    <string name="chest_reward_new_character">¡Nuevo personaje!</string>
+    <string name="chest_reward_new_accessory">¡Nuevo accesorio!</string>
+    <string name="chest_reward_new_emote">¡Nuevo emote!</string>
+    <string name="chest_reward_duplicate">Coleccionables duplicados</string>
 
     <!-- Accesibilidad -->
     <string name="accessibility_service_description">Cuenta toques en todo el sistema para animar la mascota. Nunca lee texto, contraseñas, vistas ni coordenadas.</string>

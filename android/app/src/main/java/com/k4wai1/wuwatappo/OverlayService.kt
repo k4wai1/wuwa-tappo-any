@@ -1,5 +1,6 @@
 package com.k4wai1.wuwatappo
 
+import android.animation.ValueAnimator
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -11,7 +12,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
@@ -28,6 +31,9 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -39,8 +45,13 @@ import com.k4wai1.wuwatappo.mobile.Mobile
 import java.util.LinkedHashMap
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
+
+private const val CHEST_POPUP_ANIM_MS = 2200L
 
 class OverlayService : Service() {
     private lateinit var windowManager: WindowManager
@@ -83,7 +94,14 @@ class OverlayService : Service() {
     private var pinchLatestScale = 0.5
 
     private var chestView: View? = null
-    private var chestPopupView: View? = null
+    private var chestPopupView: ChestDropView? = null
+    private var chestPopupAnimator: ValueAnimator? = null
+    private var chestPopupHide: Runnable? = null
+    private var chestCountdown: Runnable? = null
+    private var emoteFanView: FrameLayout? = null
+    private var emoteFanParams: WindowManager.LayoutParams? = null
+    private var emoteBubbleView: EmoteBubbleView? = null
+    private var emoteBubbleParams: WindowManager.LayoutParams? = null
     private var touchMode = MODE_PET
     private var accessPoller: Runnable? = null
     private var chestHintRunnable: Runnable? = null
@@ -210,6 +228,9 @@ class OverlayService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         hideMenu()
+        hideEmoteFan()
+        hideEmoteBubble()
+        hideChestPopup()
         if (pinchView != null) endPinch(false)
         if (minimized) {
             val bv = bubbleView
@@ -232,6 +253,9 @@ class OverlayService : Service() {
         settingsPrefs.unregisterOnSharedPreferenceChangeListener(settingsListener)
         handler.removeCallbacksAndMessages(null)
         hideMenu()
+        hideEmoteFan()
+        hideEmoteBubble()
+        hideChestPopup()
         if (pinchView != null) endPinch(false)
         stopAccessibilityPoller()
         stopChestHint()
@@ -746,6 +770,8 @@ class OverlayService : Service() {
     private fun minimizeToBubble() {
         if (minimized) return
         hideMenu()
+        hideEmoteFan()
+        hideEmoteBubble()
         if (pinchView != null) endPinch(false)
         savePosition()
         handler.removeCallbacks(tickRunnable)
@@ -853,6 +879,10 @@ class OverlayService : Service() {
         view.findViewById<Button>(R.id.menuChest).setOnClickListener {
             showChestPanel()
         }
+        view.findViewById<Button>(R.id.menuEmotes).setOnClickListener {
+            hideMenu()
+            showEmoteFan()
+        }
         view.findViewById<Button>(R.id.menuClose).setOnClickListener {
             hideMenu()
             stopSelf()
@@ -869,6 +899,7 @@ class OverlayService : Service() {
 
     private fun hideMenu() {
         hideChestPanel()
+        hideEmoteFan()
         val view = menuView ?: return
         menuView = null
         menuParams = null
@@ -892,8 +923,18 @@ class OverlayService : Service() {
         status.text = getString(R.string.chest_panel_loading)
         left.isEnabled = false
         right.isEnabled = false
-        left.setOnClickListener { confirmChestOpen("left", getString(R.string.chest_left)) }
-        right.setOnClickListener { confirmChestOpen("right", getString(R.string.chest_right)) }
+        left.setOnClickListener {
+            pulseChestButton(left)
+            handler.postDelayed({
+                if (chestView === view) confirmChestOpen("left", getString(R.string.chest_left))
+            }, CHEST_PRESS_DELAY_MS)
+        }
+        right.setOnClickListener {
+            pulseChestButton(right)
+            handler.postDelayed({
+                if (chestView === view) confirmChestOpen("right", getString(R.string.chest_right))
+            }, CHEST_PRESS_DELAY_MS)
+        }
         cancel.setOnClickListener { hideChestPanel() }
 
         val params = WindowManager.LayoutParams(
@@ -923,11 +964,10 @@ class OverlayService : Service() {
             val result = runCatching { Mobile.listChests() }
             handler.post {
                 if (chestView !== view) return@post
-                val parsed = result.getOrNull()?.let { runCatching { describeChests(it) }.getOrNull() }
+                val parsed = result.getOrNull()?.let { runCatching { parseChests(it) }.getOrNull() }
                 if (parsed != null) {
-                    status.text = parsed.first
-                    left.isEnabled = parsed.second
-                    right.isEnabled = parsed.third
+                    applyChestPanel(view, parsed, 0L)
+                    startChestCountdown(view, parsed)
                 } else {
                     status.text = result.exceptionOrNull()?.let {
                         getString(R.string.chest_panel_error, it.message ?: it.javaClass.simpleName)
@@ -939,33 +979,66 @@ class OverlayService : Service() {
         }
     }
 
-    // describeChests convierte el JSON de ListChests en mensaje + si cada cofre
-    // está listo (sin abrir nada: sólo lectura local).
-    private fun describeChests(raw: String): Triple<String, Boolean, Boolean> {
-        val view = try {
-            parseChests(raw)
-        } catch (_: Throwable) {
-            return Triple(getString(R.string.collection_empty), false, false)
-        }
+    // applyChestPanel pinta el estado y la cuenta atrás viva (restante local
+    // menos el tiempo transcurrido desde la lectura). Sin SVG: sólo texto y
+    // botones; Abrir se deshabilita si no está listo o el tiempo llegó a 0.
+    private fun applyChestPanel(view: View, parsed: ChestsView, elapsedMs: Long) {
+        val status = view.findViewById<TextView>(R.id.chestPanelStatus)
+        val left = view.findViewById<Button>(R.id.chestLeft)
+        val right = view.findViewById<Button>(R.id.chestRight)
         var leftReady = false
         var rightReady = false
         var wait = ""
         var missing = ""
-        for (row in view.chests) {
-            if (row.ready) {
+        for (row in parsed.chests) {
+            val remaining = (row.remainingMs - elapsedMs).coerceAtLeast(0L)
+            val ready = row.ready
+            if (ready) {
                 if (row.place == "right") rightReady = true else leftReady = true
             } else {
-                if (wait.isEmpty() && row.remainingMs > 0L) wait = formatRemaining(row.remainingMs)
+                if (wait.isEmpty() && remaining > 0L) wait = formatRemaining(remaining)
                 if (missing.isEmpty()) missing = row.missingClicks.toString()
             }
+            val button = if (row.place == "right") right else left
+            button.isEnabled = ready
         }
-        val msg = when {
+        status.text = when {
             leftReady || rightReady -> getString(R.string.chest_panel_choose)
             wait.isNotEmpty() -> getString(R.string.chest_panel_wait, getString(R.string.chest_wait, wait))
             missing.isNotEmpty() -> getString(R.string.chest_panel_wait, getString(R.string.chest_missing, missing.toIntOrNull() ?: 0))
             else -> getString(R.string.collection_empty)
         }
-        return Triple(msg, leftReady, rightReady)
+    }
+
+    private fun startChestCountdown(view: View, parsed: ChestsView) {
+        stopChestCountdown()
+        val startedAt = SystemClock.elapsedRealtime()
+        val run = object : Runnable {
+            override fun run() {
+                if (chestView !== view) return
+                applyChestPanel(view, parsed, SystemClock.elapsedRealtime() - startedAt)
+                handler.postDelayed(this, CHEST_COUNTDOWN_MS)
+            }
+        }
+        chestCountdown = run
+        handler.postDelayed(run, CHEST_COUNTDOWN_MS)
+    }
+
+    private fun stopChestCountdown() {
+        chestCountdown?.let { handler.removeCallbacks(it) }
+        chestCountdown = null
+    }
+
+    private fun pulseChestButton(button: Button) {
+        button.animate().cancel()
+        button.scaleX = 0.9f
+        button.scaleY = 0.9f
+        button.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(CHEST_PRESS_MS)
+            .setInterpolator(OvershootInterpolator(2.5f))
+            .start()
     }
 
     private fun confirmChestOpen(place: String, name: String) {
@@ -975,9 +1048,15 @@ class OverlayService : Service() {
         Fonts.apply(view, Fonts.find(filesDir, cacheDir))
         val message = view.findViewById<TextView>(R.id.chestConfirmText)
         message.text = getString(R.string.chest_panel_confirm, name)
-        view.findViewById<Button>(R.id.chestConfirmOpen).setOnClickListener {
-            hideChestPanel()
-            openChest(place)
+        view.findViewById<Button>(R.id.chestConfirmOpen).setOnClickListener { open ->
+            val button = open as Button
+            pulseChestButton(button)
+            handler.postDelayed({
+                if (chestView === view) {
+                    hideChestPanel()
+                    openChest(place)
+                }
+            }, CHEST_PRESS_DELAY_MS)
         }
         view.findViewById<Button>(R.id.chestConfirmCancel).setOnClickListener {
             hideChestPanel()
@@ -1007,6 +1086,7 @@ class OverlayService : Service() {
     }
 
     private fun hideChestPanel() {
+        stopChestCountdown()
         val view = chestView ?: return
         chestView = null
         try {
@@ -1048,8 +1128,8 @@ class OverlayService : Service() {
 
     // updateMenuStatus sólo marca el aviso visual del botón de cofre: el menú
     // no muestra detalles técnicos de sync/cooldown (eso vive en cmd/cli).
-    // showChestPopup pinta el popup de recompensa junto a la pet durante ~3 s,
-    // como la app original (entrada a 0 ms, retirada a los 3000 ms).
+    // showChestPopup anima la tarjeta de drop ~2.2 s y la deja visible ~1 s
+    // reutilizando el Bitmap ya compuesto por Go.
     private fun showChestPopup(reward: RewardRow) {
         hideChestPopup()
         val level = try {
@@ -1057,12 +1137,13 @@ class OverlayService : Service() {
         } catch (_: Throwable) {
             1
         }
-        val size = dp(96)
-        val view = ImageView(this)
-        view.scaleType = ImageView.ScaleType.FIT_CENTER
+        val label = chestRewardLabel(reward.assetType, reward.isDuplicate)
+        val artSize = dp(CHEST_POPUP_DP)
+        val totalH = artSize + dp(28)
+        val view = ChestDropView(this, label, level, appFont)
         val params = WindowManager.LayoutParams(
-            size,
-            size,
+            artSize,
+            totalH,
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -1072,19 +1153,20 @@ class OverlayService : Service() {
         params.gravity = Gravity.TOP or Gravity.START
         val pet = petParams
         val screen = screenSize()
-        params.x = ((pet?.x ?: 0) + (pet?.width ?: 0) / 2 - size / 2)
-            .coerceIn(0, (screen.first - size).coerceAtLeast(0))
-        params.y = ((pet?.y ?: 0) - size - dp(8))
-            .coerceIn(0, (screen.second - size).coerceAtLeast(0))
+        params.x = ((pet?.x ?: 0) + (pet?.width ?: 0) / 2 - artSize / 2)
+            .coerceIn(0, (screen.first - artSize).coerceAtLeast(0))
+        params.y = ((pet?.y ?: 0) - totalH - dp(8))
+            .coerceIn(0, (screen.second - totalH).coerceAtLeast(0))
         try {
             windowManager.addView(view, params)
         } catch (_: Throwable) {
             return
         }
         chestPopupView = view
+        chestPopupAnimator = view.start()
         io.execute {
             val png = try {
-                Mobile.chestRewardPopupPng(level, reward.assetId, reward.assetType, size.toInt())
+                Mobile.chestRewardPopupPng(level, reward.assetId, reward.assetType, artSize)
             } catch (_: Throwable) {
                 null
             }
@@ -1097,16 +1179,237 @@ class OverlayService : Service() {
             }
             handler.post {
                 if (chestPopupView === view && bmp != null) {
-                    view.setImageBitmap(bmp)
+                    view.setBitmap(bmp)
                 }
             }
         }
-        handler.postDelayed({ hideChestPopup() }, CHEST_POPUP_MS)
+        val hide = Runnable { hideChestPopup() }
+        chestPopupHide = hide
+        handler.postDelayed(hide, CHEST_POPUP_ANIM_MS + CHEST_POPUP_HOLD_MS)
     }
 
     private fun hideChestPopup() {
+        chestPopupHide?.let { handler.removeCallbacks(it) }
+        chestPopupHide = null
+        chestPopupAnimator?.cancel()
+        chestPopupAnimator = null
         val view = chestPopupView ?: return
         chestPopupView = null
+        view.stop()
+        try {
+            windowManager.removeView(view)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun chestRewardLabel(assetType: String, isDuplicate: Boolean): String {
+        val key = try {
+            Mobile.chestRewardLabelKey(assetType, isDuplicate)
+        } catch (_: Throwable) {
+            "new"
+        }
+        return when (key) {
+            "new_character" -> getString(R.string.chest_reward_new_character)
+            "new_accessory" -> getString(R.string.chest_reward_new_accessory)
+            "new_emote" -> getString(R.string.chest_reward_new_emote)
+            "duplicate" -> getString(R.string.chest_reward_duplicate)
+            else -> getString(R.string.chest_reward_new)
+        }
+    }
+
+    // showEmoteFan abre hasta 5 emotes equipados en arco alrededor del pet con
+    // apertura escalonada (~45 ms/slot, 0.52 s) y easing con rebote.
+    private fun showEmoteFan() {
+        hideEmoteFan()
+        val raw = try {
+            Mobile.equippedEmotes()
+        } catch (_: Throwable) {
+            null
+        }
+        val ids = raw?.let { runCatching { parseEmoteIDs(it) }.getOrNull() }.orEmpty().take(5)
+        if (ids.isEmpty()) {
+            Toast.makeText(applicationContext, getString(R.string.emotes_empty), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val root = FrameLayout(this)
+        root.isClickable = true
+        root.setOnClickListener { hideEmoteFan() }
+        val params = WindowManager.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+        params.gravity = Gravity.TOP or Gravity.START
+
+        val pet = petParams
+        val screen = screenSize()
+        val petW = pet?.width ?: dp(96)
+        val petH = pet?.height ?: dp(96)
+        val cx = (pet?.x ?: 0) + petW / 2f
+        val cy = (pet?.y ?: 0) + petH / 2f
+        val radius = max(petW, petH) * 0.55f + dp(12)
+        val slot = dp(EMOTE_SLOT_DP)
+        val count = ids.size
+        for (i in 0 until count) {
+            val idx = i
+            val degrees = if (count == 1) -90.0 else -150.0 + 120.0 * i / (count - 1)
+            val rad = Math.toRadians(degrees)
+            val finalCx = (cx + radius * cos(rad)).roundToInt().coerceIn(
+                slot / 2,
+                max(slot / 2, screen.first - slot / 2)
+            )
+            val finalCy = (cy + radius * sin(rad)).roundToInt().coerceIn(
+                slot / 2,
+                max(slot / 2, screen.second - slot / 2)
+            )
+            val slotView = ImageView(this)
+            slotView.scaleType = ImageView.ScaleType.FIT_CENTER
+            slotView.setBackgroundResource(R.drawable.emote_slot_bg)
+            slotView.setPadding(dp(4), dp(4), dp(4), dp(4))
+            val lp = FrameLayout.LayoutParams(slot, slot)
+            lp.leftMargin = finalCx - slot / 2
+            lp.topMargin = finalCy - slot / 2
+            root.addView(slotView, lp)
+            slotView.alpha = 0f
+            slotView.scaleX = 0.3f
+            slotView.scaleY = 0.3f
+            slotView.translationX = cx - finalCx
+            slotView.translationY = cy - finalCy
+            slotView.setOnClickListener {
+                hideEmoteFan()
+                showEmoteBubble(ids[idx])
+            }
+            slotView.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .translationX(0f)
+                .translationY(0f)
+                .setStartDelay((idx * EMOTE_STAGGER_MS).toLong())
+                .setDuration(EMOTE_OPEN_MS.toLong())
+                .setInterpolator(OvershootInterpolator(1.6f))
+                .start()
+            io.execute {
+                val png = try {
+                    Mobile.thumbnail("emote", ids[idx], dp(EMOTE_THUMB_DP))
+                } catch (_: Throwable) {
+                    null
+                }
+                val bmp = png?.takeIf { it.isNotEmpty() }?.let { rawPng ->
+                    try {
+                        BitmapFactory.decodeByteArray(rawPng, 0, rawPng.size)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                handler.post {
+                    if (emoteFanView === root && bmp != null) {
+                        slotView.setImageBitmap(bmp)
+                    }
+                }
+            }
+        }
+        try {
+            windowManager.addView(root, params)
+        } catch (_: Throwable) {
+            return
+        }
+        emoteFanView = root
+        emoteFanParams = params
+    }
+
+    private fun hideEmoteFan() {
+        val view = emoteFanView ?: return
+        emoteFanView = null
+        emoteFanParams = null
+        try {
+            windowManager.removeView(view)
+        } catch (_: Throwable) {
+        }
+    }
+
+    // showEmoteBubble muestra una burbuja local (bubble.png del BYO-EXE o
+    // óvalo de respaldo) con el emote encima; flota y se desvanece en 1 s.
+    private fun showEmoteBubble(assetID: Long) {
+        hideEmoteBubble()
+        val size = dp(EMOTE_BUBBLE_DP)
+        val view = EmoteBubbleView(this)
+        val params = WindowManager.LayoutParams(
+            size,
+            size,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        params.gravity = Gravity.TOP or Gravity.START
+        val pet = petParams
+        val screen = screenSize()
+        val jitterX = ((Math.random() - 0.5) * dp(12)).toInt()
+        params.x = ((pet?.x ?: 0) + (pet?.width ?: 0) / 2 - size / 2 + jitterX)
+            .coerceIn(0, (screen.first - size).coerceAtLeast(0))
+        params.y = ((pet?.y ?: 0) - size + dp(8))
+            .coerceIn(0, (screen.second - size).coerceAtLeast(0))
+        try {
+            windowManager.addView(view, params)
+        } catch (_: Throwable) {
+            return
+        }
+        emoteBubbleView = view
+        emoteBubbleParams = params
+        view.alpha = 1f
+        io.execute {
+            val emotePng = try {
+                Mobile.thumbnail("emote", assetID, dp(64))
+            } catch (_: Throwable) {
+                null
+            }
+            val bubblePng = try {
+                Mobile.bubblePng()
+            } catch (_: Throwable) {
+                null
+            }
+            val emoteBmp = emotePng?.takeIf { it.isNotEmpty() }?.let { rawPng ->
+                try {
+                    BitmapFactory.decodeByteArray(rawPng, 0, rawPng.size)
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            val bubbleBmp = bubblePng?.takeIf { it.isNotEmpty() }?.let { rawPng ->
+                try {
+                    BitmapFactory.decodeByteArray(rawPng, 0, rawPng.size)
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            handler.post {
+                if (emoteBubbleView === view) {
+                    view.setImages(bubbleBmp, emoteBmp)
+                }
+            }
+        }
+        view.animate()
+            .translationY(-dp(28).toFloat())
+            .alpha(0f)
+            .setDuration(EMOTE_BUBBLE_MS)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction {
+                if (emoteBubbleView === view) hideEmoteBubble()
+            }
+            .start()
+    }
+
+    private fun hideEmoteBubble() {
+        val view = emoteBubbleView ?: return
+        emoteBubbleView = null
+        emoteBubbleParams = null
+        view.animate().cancel()
         try {
             windowManager.removeView(view)
         } catch (_: Throwable) {
@@ -1168,6 +1471,8 @@ class OverlayService : Service() {
         private var status = "synced"
         private var sf = 0.5f
         private var typeface: Typeface? = null
+        private var bitmapAlpha = 1f
+        private var fadeAnimator: ValueAnimator? = null
 
         private val matrix = Matrix()
         private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
@@ -1216,6 +1521,7 @@ class OverlayService : Service() {
             scaleFactor: Float,
             tf: Typeface?
         ) {
+            val changed = bitmap !== b
             bitmap = b
             bmpW = b.width
             bmpH = b.height
@@ -1230,6 +1536,18 @@ class OverlayService : Service() {
             status = statusValue
             sf = scaleFactor
             typeface = tf
+            if (changed) {
+                fadeAnimator?.cancel()
+                bitmapAlpha = 0f
+                fadeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 150L
+                    addUpdateListener {
+                        bitmapAlpha = it.animatedValue as Float
+                        invalidate()
+                    }
+                    start()
+                }
+            }
             invalidate()
         }
 
@@ -1275,6 +1593,7 @@ class OverlayService : Service() {
             matrix.postScale(scaleX, scaleY)
             matrix.postRotate(Math.toDegrees(rotation.toDouble()).toFloat())
             matrix.postTranslate(petX + dispW / 2f + offX, petY + dispH / 2f + offY)
+            bmpPaint.alpha = (bitmapAlpha.coerceIn(0f, 1f) * 255f).roundToInt()
             canvas.drawBitmap(b, matrix, bmpPaint)
         }
 
@@ -1312,6 +1631,253 @@ class OverlayService : Service() {
         }
     }
 
+    // ChestDropView dibuja la secuencia de drop sobre el Bitmap ya compuesto
+    // por Go: entrada con rebote, base, pop del premio, rayos girando,
+    // estrellas y etiqueta de novedad. Sin recomponer píxeles por frame.
+    private class ChestDropView(
+        context: Context,
+        private val labelText: String,
+        private val level: Int,
+        tf: Typeface?
+    ) : View(context) {
+        private var bitmap: Bitmap? = null
+        private var progress = 0f
+        private var animator: ValueAnimator? = null
+        private val density = resources.displayMetrics.density
+        private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+        private val rayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f * density
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            color = Color.rgb(255, 248, 230)
+            typeface = tf?.let { Typeface.create(it, Typeface.BOLD) } ?: Typeface.DEFAULT_BOLD
+        }
+        private val matrix = Matrix()
+        private val starPath = Path()
+
+        init {
+            setWillNotDraw(false)
+        }
+
+        fun setBitmap(b: Bitmap) {
+            bitmap = b
+            invalidate()
+        }
+
+        fun start(): ValueAnimator {
+            animator?.cancel()
+            progress = 0f
+            val a = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = CHEST_POPUP_ANIM_MS
+                interpolator = LinearInterpolator()
+                addUpdateListener {
+                    progress = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+            animator = a
+            return a
+        }
+
+        fun stop() {
+            animator?.cancel()
+            animator = null
+        }
+
+        private fun seg(p: Float, a: Float, b: Float): Float =
+            ((p - a) / (b - a)).coerceIn(0f, 1f)
+
+        private fun easeOutBack(t: Float): Float {
+            val c1 = 1.70158f
+            val c3 = c1 + 1f
+            val x = t - 1f
+            return 1f + c3 * x * x * x + c1 * x * x
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val labelH = 28f * density
+            val artH = (h - labelH).coerceAtLeast(1f)
+            val cx = w / 2f
+            val cy = artH / 2f
+            val p = progress
+
+            // Rayos detrás del grupo, aparecen y giran suavemente.
+            val rp = seg(p, 0.40f, 0.72f)
+            if (rp > 0f) {
+                val rayColor = when (level) {
+                    4 -> Color.rgb(255, 200, 64)
+                    3 -> Color.rgb(205, 140, 255)
+                    2 -> Color.rgb(120, 190, 255)
+                    else -> Color.rgb(130, 220, 140)
+                }
+                rayPaint.color = Color.argb((rp * 190f).roundToInt(), Color.red(rayColor), Color.green(rayColor), Color.blue(rayColor))
+                val inner = artH * 0.20f
+                val outer = artH * 0.46f * (0.6f + 0.4f * easeOutBack(rp))
+                canvas.save()
+                canvas.rotate(rp * 150f, cx, cy)
+                for (i in 0 until 12) {
+                    val a = Math.toRadians((i * 30).toDouble())
+                    val dx = cos(a).toFloat()
+                    val dy = sin(a).toFloat()
+                    canvas.drawLine(cx + dx * inner, cy + dy * inner, cx + dx * outer, cy + dy * outer, rayPaint)
+                }
+                canvas.restore()
+            }
+
+            // Grupo (base + premio): entra desde arriba con rebote, la base
+            // asienta con squash y el premio hace un pop.
+            val b = bitmap
+            if (b != null && b.width > 0 && b.height > 0) {
+                val enter = easeOutBack(seg(p, 0f, 0.34f))
+                val base = easeOutBack(seg(p, 0.15f, 0.40f))
+                val prize = seg(p, 0.30f, 0.55f)
+                val pop = 1f + 0.10f * sin((prize * Math.PI).toFloat())
+                val scale = (0.78f + 0.22f * enter) * pop
+                val squash = 0.55f + 0.45f * base
+                val dy = (1f - enter) * -artH * 0.5f + (1f - squash) * artH * 0.12f
+                val fit = min(w * 0.86f / b.width, artH * 0.86f / b.height)
+                matrix.reset()
+                matrix.postTranslate(-b.width / 2f, -b.height / 2f)
+                matrix.postScale(fit * scale, fit * scale * squash)
+                matrix.postTranslate(cx, cy + dy)
+                bmpPaint.alpha = (enter.coerceIn(0f, 1f) * 255f).roundToInt()
+                canvas.drawBitmap(b, matrix, bmpPaint)
+            }
+
+            // Estallido de estrellas alrededor del centro.
+            val sp = seg(p, 0.52f, 0.84f)
+            if (sp > 0f && sp < 1f) {
+                val ease = easeOutBack(sp)
+                val dist = artH * 0.42f * ease
+                val size = 5f * density * (1f - sp * 0.45f)
+                starPaint.color = Color.argb(((1f - sp) * 235f).roundToInt(), 255, 220, 120)
+                for (i in 0 until 10) {
+                    val a = Math.toRadians((i * 36 - 90).toDouble())
+                    val sx = cx + cos(a).toFloat() * dist
+                    val sy = cy + sin(a).toFloat() * dist
+                    drawStar(canvas, sx, sy, size)
+                }
+            }
+
+            // Etiqueta inferior con translate + fade.
+            val lp = seg(p, 0.70f, 0.90f)
+            if (lp > 0f) {
+                val alpha = lp.coerceIn(0f, 1f)
+                val offY = (1f - alpha) * labelH * 0.4f
+                val top = artH + offY
+                labelBgPaint.color = Color.argb((alpha * 215f).roundToInt(), 38, 30, 22)
+                val radius = labelH * 0.42f
+                canvas.drawRoundRect(
+                    w * 0.06f,
+                    top + labelH * 0.10f,
+                    w * 0.94f,
+                    top + labelH * 0.90f,
+                    radius,
+                    radius,
+                    labelBgPaint
+                )
+                var ts = labelH * 0.50f
+                textPaint.textSize = ts
+                val maxW = w * 0.82f
+                val tw = textPaint.measureText(labelText)
+                if (tw > maxW && tw > 0f) {
+                    ts *= maxW / tw
+                    textPaint.textSize = ts
+                }
+                textPaint.alpha = (alpha * 255f).roundToInt()
+                val fm = textPaint.fontMetrics
+                val baseline = top + labelH / 2f - (fm.ascent + fm.descent) / 2f
+                canvas.drawText(labelText, cx, baseline, textPaint)
+            }
+        }
+
+        private fun drawStar(canvas: Canvas, cx: Float, cy: Float, r: Float) {
+            starPath.reset()
+            for (i in 0 until 8) {
+                val rad = if (i % 2 == 0) r else r * 0.38f
+                val a = Math.toRadians((i * 45).toDouble())
+                val x = cx + cos(a).toFloat() * rad
+                val y = cy + sin(a).toFloat() * rad
+                if (i == 0) starPath.moveTo(x, y) else starPath.lineTo(x, y)
+            }
+            starPath.close()
+            canvas.drawPath(starPath, starPaint)
+        }
+    }
+
+    // EmoteBubbleView pinta bubble.png del BYO-EXE (o un óvalo si falta) y el
+    // emote encima; la ventana se anima con traslación + fade en 1 s.
+    private class EmoteBubbleView(context: Context) : View(context) {
+        private var bubbleBitmap: Bitmap? = null
+        private var emoteBitmap: Bitmap? = null
+        private val density = resources.displayMetrics.density
+        private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(235, 255, 248, 230)
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f * density
+            color = Color.rgb(214, 170, 110)
+        }
+        private val dst = RectF()
+
+        init {
+            setWillNotDraw(false)
+        }
+
+        fun setImages(bubble: Bitmap?, emote: Bitmap?) {
+            bubbleBitmap = bubble
+            emoteBitmap = emote
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val bubble = bubbleBitmap
+            if (bubble != null && bubble.width > 0 && bubble.height > 0) {
+                dst.set(w * 0.04f, h * 0.28f, w * 0.96f, h * 0.90f)
+                val fit = min(dst.width() / bubble.width, dst.height() / bubble.height)
+                val bw = bubble.width * fit
+                val bh = bubble.height * fit
+                val left = dst.left + (dst.width() - bw) / 2f
+                val top = dst.top + (dst.height() - bh) / 2f
+                dst.set(left, top, left + bw, top + bh)
+                canvas.drawBitmap(bubble, null, dst, bmpPaint)
+            } else {
+                dst.set(w * 0.06f, h * 0.30f, w * 0.94f, h * 0.88f)
+                val radius = dst.height() / 2f
+                canvas.drawRoundRect(dst, radius, radius, fillPaint)
+                canvas.drawRoundRect(dst, radius, radius, strokePaint)
+            }
+            val emote = emoteBitmap
+            if (emote != null && emote.width > 0 && emote.height > 0) {
+                val side = w * 0.54f
+                dst.set(
+                    (w - side) / 2f,
+                    h * 0.40f - side / 2f,
+                    (w + side) / 2f,
+                    h * 0.40f + side / 2f
+                )
+                canvas.drawBitmap(emote, null, dst, bmpPaint)
+            }
+        }
+    }
+
     companion object {
         const val ACTION_RELOAD_TOUCH_MODE = "com.k4wai1.wuwatappo.RELOAD_TOUCH_MODE"
         private const val PREFS_NAME = "overlay"
@@ -1327,7 +1893,17 @@ class OverlayService : Service() {
         private const val ACCESS_POLL_MS = 250L
         private const val MAX_POLL_TAPS = 10
         private const val CHEST_HINT_MS = 30000L
-        private const val CHEST_POPUP_MS = 3000L
+        private const val CHEST_COUNTDOWN_MS = 1000L
+        private const val CHEST_PRESS_MS = 480L
+        private const val CHEST_PRESS_DELAY_MS = 180L
+        private const val CHEST_POPUP_DP = 180
+        private const val CHEST_POPUP_HOLD_MS = 1000L
+        private const val EMOTE_SLOT_DP = 40
+        private const val EMOTE_THUMB_DP = 64
+        private const val EMOTE_OPEN_MS = 340
+        private const val EMOTE_STAGGER_MS = 45
+        private const val EMOTE_BUBBLE_DP = 92
+        private const val EMOTE_BUBBLE_MS = 1000L
         private const val MAX_BITMAPS = 8
     }
 }

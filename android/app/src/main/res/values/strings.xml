@@ -83,6 +83,8 @@
     <string name="menu_resize">Resize</string>
     <string name="menu_minimize">Minimize</string>
     <string name="menu_open_chest">Open chest</string>
+    <string name="menu_emotes">Emotes</string>
+    <string name="emotes_empty">No emotes equipped</string>
     <string name="menu_open_app">Open app</string>
     <string name="menu_close_overlay">Close</string>
     <string name="menu_open_chest_hint">Open chest · ready!</string>
@@ -97,6 +99,11 @@
     <string name="chest_panel_cancel">Cancel</string>
     <string name="chest_panel_error">Unavailable: %1$s</string>
     <string name="chest_panel_loading">Checking chests…</string>
+    <string name="chest_reward_new">New!</string>
+    <string name="chest_reward_new_character">New Character!</string>
+    <string name="chest_reward_new_accessory">New Accessory!</string>
+    <string name="chest_reward_new_emote">New Emote!</string>
+    <string name="chest_reward_duplicate">Duplicate Collectibles</string>
 
     <!-- Accesibilidad -->
     <string name="accessibility_service_description">Counts taps across the system to animate the pet. It never reads text, passwords, views or coordinates.</string>

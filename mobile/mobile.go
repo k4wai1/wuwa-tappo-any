@@ -430,7 +430,7 @@ func Logout() error {
 // accesorio indicado para la vista previa de la colección. Usa sólo la caché
 // local o el BYO-EXE: nunca descarga. Devuelve vacío si no hay imagen.
 func Thumbnail(kind string, assetID int64, thumb int32) ([]byte, error) {
-	if kind != assetcache.KindCharacter && kind != assetcache.KindAccessory {
+	if kind != assetcache.KindCharacter && kind != assetcache.KindAccessory && kind != assetcache.KindEmote {
 		return nil, errors.New("mobile: tipo de thumbnail no soportado")
 	}
 	if thumb <= 0 {
@@ -633,6 +633,32 @@ func ChestRewardPopupPng(level int32, prize int64, assetType string, size int32)
 		AssetType: assetType,
 	})
 	return pet.EncodePNG(popup)
+}
+
+// BubblePng devuelve el PNG bubble.png del BYO-EXE (196×99) para la burbuja
+// local de emote. Si el asset no está extraído devuelve nil: Android dibuja un
+// óvalo de respaldo.
+func BubblePng() ([]byte, error) {
+	mu.Lock()
+	inited := b.inited
+	mu.Unlock()
+	if !inited {
+		return nil, nil
+	}
+	store, err := assetStore()
+	if err != nil {
+		return nil, err
+	}
+	for _, rel := range []string{"assets/bubble.png", "bubble.png"} {
+		if p, ok := store.FindBaseAsset(rel); ok {
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			return raw, nil
+		}
+	}
+	return nil, nil
 }
 
 // chestBaseNames da los nombres lógicos de la base según el nivel, con los

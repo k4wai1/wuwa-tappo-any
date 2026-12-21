@@ -43,6 +43,35 @@ func (b *bridge) selectedIDsLocked() (charID, accID int64, emotes []int64) {
 	return
 }
 
+// EquippedEmotes devuelve JSON con hasta 5 IDs de emotes equipados, en el
+// orden del usuario y sin duplicados. Es la fuente del abanico del overlay.
+func EquippedEmotes() (string, error) {
+	mu.Lock()
+	if !b.inited {
+		mu.Unlock()
+		return "", errors.New("mobile: llama a Init primero")
+	}
+	_, _, emotes := b.selectedIDsLocked()
+	mu.Unlock()
+	ids := make([]int64, 0, 5)
+	seen := make(map[int64]bool, 5)
+	for _, id := range emotes {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+		if len(ids) == 5 {
+			break
+		}
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
 func parseID(s string) int64 {
 	if s == "" {
 		return 0

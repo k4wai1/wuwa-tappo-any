@@ -1,5 +1,6 @@
 package com.k4wai1.wuwatappo
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class AppearanceRow(
@@ -88,7 +89,8 @@ data class RewardRow(
     val assetName: String,
     val assetType: String,
     val assetId: Long,
-    val rarityType: String
+    val rarityType: String,
+    val isDuplicate: Boolean
 )
 
 fun parseReward(raw: String): RewardRow {
@@ -98,8 +100,23 @@ fun parseReward(raw: String): RewardRow {
         assetName = o.optString("asset_name", ""),
         assetType = o.optString("asset_type", ""),
         assetId = o.optLong("asset_id", 0L),
-        rarityType = o.optString("rarity_type", "")
+        rarityType = o.optString("rarity_type", ""),
+        isDuplicate = o.optBoolean("is_duplicate", false) || o.optBoolean("duplicate", false)
     )
+}
+
+fun parseEmoteIDs(raw: String): List<Long> {
+    val arr = try {
+        JSONArray(raw)
+    } catch (_: Throwable) {
+        return emptyList()
+    }
+    val out = ArrayList<Long>(arr.length())
+    for (i in 0 until arr.length()) {
+        val id = arr.optLong(i, 0L)
+        if (id > 0L) out.add(id)
+    }
+    return out
 }
 
 fun formatRemaining(ms: Long): String {
